@@ -2,6 +2,13 @@
 # description: read_xlsx over httpfs reads the zip in blocks, not one HTTP request per minizip read
 # group: [xlsx]
 
+# Each FileHandle::Read on an httpfs file is one ranged GET, so the cost of unbuffered
+# reads (see read_xlsx_buffered_reads.test) is network latency per read. On DuckDB v2.0.1
+# against raw.githubusercontent.com, this 40 KB file took 2,536 requests and 27.5 s
+# unbuffered (mostly 2-4 byte GETs walking the central directory) versus 9 requests and
+# 0.5 s buffered. Larger workbooks scale with it: a 3.7 MB file from S3 went from 4 s on
+# 1.5.5 to 465 s on 2.0.0 (duckdb/duckdb-excel#114).
+
 require excel
 
 require httpfs
@@ -17,7 +24,6 @@ SELECT count(*) FROM read_xlsx('https://raw.githubusercontent.com/duckdb/duckdb-
 ----
 2999
 
-# One request per minizip read was ~2,500 for this 40 KB file; buffered reads take a handful.
 query I
 SELECT count(*) < 50 FROM duckdb_logs_parsed('HTTP');
 ----

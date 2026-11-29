@@ -1,0 +1,19 @@
+# name: test/sql/excel/xlsx/read_xlsx_buffered_reads.test
+# description: read_xlsx reads the zip in blocks, not one FileHandle::Read per minizip read
+# group: [xlsx]
+
+require excel
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query I
+SELECT count(*) FROM read_xlsx('test/data/xlsx/2x3000.xlsx');
+----
+2999
+
+# One read per minizip read was ~2,500 for this 40 KB file; buffered reads take a handful.
+query I
+SELECT count(*) < 50 FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND path LIKE '%2x3000.xlsx';
+----
+true
