@@ -2,7 +2,7 @@
 
 use duckdb_neo::{
     DuckDBType, Result,
-    connection::{Context, FFILink},
+    connection::{Context, HasFactory},
     data_chunk::VectorCollection,
     scalar::{ScalarCallbacks, ScalarFunctionBuilder},
     signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
@@ -66,7 +66,7 @@ fn unexpected_result(error: FormatError) -> duckdb_neo::Error {
 }
 
 /// The scalar function under `name`: `text` or `excel_text`.
-pub fn text_function<C: FFILink>(
+pub fn text_function<C: HasFactory + ?Sized>(
     link: &C,
     name: &str,
 ) -> Result<ScalarFunctionBuilder<TextFunction>> {

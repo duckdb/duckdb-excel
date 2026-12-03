@@ -9,7 +9,9 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-duckdb-neo = "=0.20001.0"
+# The neo-to-2.1 branch targets DuckDB main; its bundled bindings lag behind it, so the bindings are generated from
+# the DuckDB headers that .cargo/config.toml points at.
+duckdb-neo = { git = "https://github.com/okruitho/duckdb-rs", branch = "neo-to-2.1", default-features = false, features = ["buildtime-bindgen"] }
 excel_core = { path = "crates/core" }
 excel_numformat = { path = "crates/numformat" }
 excel_zip = { path = "crates/zip" }
@@ -21,3 +23,4 @@ unicode-normalization = "0.1"
 [profile.release]
 lto = true
 strip = true
+

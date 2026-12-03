@@ -1,3 +1,9 @@
+# The DuckDB checkout and build the bindings are generated from and the tests link against (see the README).
+# Override with the environment variables; for a loadable extension DUCKDB_LIB_DIR only selects the headers.
+[env]
+DUCKDB_INCLUDE_DIR = { value = "../duckdb/src/include", relative = true }
+DUCKDB_LIB_DIR = { value = "../duckdb/build/reldebug/src", relative = true }
+
 # statically linking the C runtime on windows seems sensible?
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-Ctarget-feature=+crt-static"]

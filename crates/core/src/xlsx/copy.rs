@@ -9,7 +9,6 @@ use duckdb_neo::{
         CopyFromBindInfo, CopyFromFunctionCallbacks, CopyFunctionBuilder, CopyToBindInfo,
         CopyToFunctionCallbacks,
     },
-    data_chunk::DataChunk,
     file::FileSystem,
     logical_type::LogicalTypeID,
     value::Value,
@@ -21,7 +20,7 @@ use crate::{
         archive::Archive,
         options::{NamedOptions, ReadOptions},
         resolve::resolve_sheet,
-        scan::{ScanPlan, ScanProgress, SheetScan},
+        scan::ScanPlan,
         write::export::{WorkbookOutput, WritePlan},
     },
 };
@@ -115,8 +114,6 @@ fn copy_from_options(context: &Context, bind_info: &CopyFromBindInfo) -> Result<
 
 impl CopyFromFunctionCallbacks for XlsxCopy {
     type BindData = ScanPlan;
-    type LocalState = SheetScan;
-    type GlobalState = ScanProgress;
 
     fn bind(
         &self,
@@ -163,43 +160,6 @@ impl CopyFromFunctionCallbacks for XlsxCopy {
             .map(|(_, logical_type)| logical_type)
             .collect();
         ScanPlan::new(file_path.to_owned(), layout, &options, types)
-    }
-
-    fn init_global_state(
-        &self,
-        _context: &Context,
-        _bind_data: &ScanPlan,
-    ) -> Result<Option<ScanProgress>> {
-        Ok(Some(ScanProgress::default()))
-    }
-
-    fn init_local_state(
-        &self,
-        context: &Context,
-        bind_data: &ScanPlan,
-        global_state: Option<&ScanProgress>,
-    ) -> Result<Option<SheetScan>> {
-        SheetScan::open(context, bind_data, global_state)
-    }
-
-    fn exec(
-        &self,
-        context: &Context,
-        bind_data: &ScanPlan,
-        local_state: Option<&mut SheetScan>,
-        global_state: Option<&ScanProgress>,
-        output: &mut DataChunk<'_>,
-    ) -> Result<()> {
-        SheetScan::exec(context, bind_data, local_state, global_state, output)
-    }
-
-    fn progress(
-        &self,
-        _context: &Context,
-        _bind_data: &ScanPlan,
-        global_state: Option<&ScanProgress>,
-    ) -> Result<Option<f64>> {
-        Ok(global_state.map(ScanProgress::fraction))
     }
 }
 
@@ -252,9 +212,8 @@ impl CopyToFunctionCallbacks for XlsxCopy {
     }
 }
 
-/// The `xlsx` copy function; files DuckDB names itself get the extension `.xlsx`.
+/// The `xlsx` copy function; files DuckDB names itself get the extension `.xlsx`. `COPY ... FROM` scans with
+/// [`scan::data_source`](crate::xlsx::scan::data_source).
 pub fn copy_function() -> CopyFunctionBuilder<XlsxCopy> {
-    CopyFunctionBuilder::new(FORMAT_NAME, XlsxCopy)
-        .with_fallback_extension(FORMAT_NAME)
-        .with_progress()
+    CopyFunctionBuilder::new(FORMAT_NAME, XlsxCopy).with_fallback_extension(FORMAT_NAME)
 }

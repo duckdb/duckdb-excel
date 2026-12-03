@@ -138,7 +138,7 @@ fn unknown_and_misplaced_arguments_are_rejected() {
     );
     assert_eq!(
         error,
-        "Binder Error: Duplicate named argument \"header\" for function read_xlsx"
+        "Binder Error: Duplicate named argument \"header\" in 'read_xlsx'"
     );
     for sql in [
         format!("FROM read_xlsx('{path}', true)"),

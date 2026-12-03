@@ -56,7 +56,7 @@ Binder Error: Invalid named parameter "hader" for function read_xlsx
 statement error
 SELECT * FROM read_xlsx('test/data/xlsx/google_sheets.xlsx', header = true, header = false);
 ----
-Binder Error: Duplicate named argument "header" for function read_xlsx
+Binder Error: Duplicate named argument "header" in 'read_xlsx'
 
 statement error
 SELECT * FROM read_xlsx('test/data/xlsx/google_sheets.xlsx', true);

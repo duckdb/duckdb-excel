@@ -11,6 +11,11 @@ use duckdb_neo::{
     DuckDBType, Error, Result,
     connection::Context,
     data_chunk::DataChunk,
+    data_source::{
+        DataSourceBuilder, DataSourceCallbacks, DataSourceInitGlobalCallbacks,
+        DataSourceInitLocalCallbacks, DataSourceProgressCallbacks, ExecInfo, InitGlobalInfo,
+        InitLocalInfo,
+    },
     file::FileSystem,
     logical_type::{LogicalType, LogicalTypeID},
     types::{DateValue, TimeValue, TimestampValue},
@@ -148,7 +153,7 @@ impl SheetScan {
         context: &Context,
         plan: &ScanPlan,
         progress: Option<&ScanProgress>,
-    ) -> Result<Option<SheetScan>> {
+    ) -> Result<SheetScan> {
         let progress = progress.ok_or_else(missing_state)?;
         let mut archive = Archive::open(&FileSystem::new(context)?, &plan.file_path)?;
         let mut strings = StringTable::new();
@@ -173,7 +178,7 @@ impl SheetScan {
             plan.fill_range,
             strings.len(),
         );
-        Ok(Some(SheetScan { rows, strings }))
+        Ok(SheetScan { rows, strings })
     }
 
     /// Writes the next rows of `scan` into `output`, as many as it holds; none when the sheet is exhausted.
@@ -203,6 +208,70 @@ impl SheetScan {
 
 fn missing_state() -> Error {
     internal("xlsx: the scan state is missing")
+}
+
+/// The data source of `read_xlsx` and `COPY ... FROM`: a single thread reads the sheet in order.
+#[derive(Debug)]
+pub struct SheetSource;
+
+impl DataSourceCallbacks for SheetSource {
+    type BindData = ScanPlan;
+    type GlobalState = ScanProgress;
+    type LocalState = SheetScan;
+
+    fn exec(
+        &self,
+        context: &Context,
+        bind_data: &ScanPlan,
+        local_state: Option<&mut SheetScan>,
+        global_state: Option<&ScanProgress>,
+        output: &mut DataChunk<'_>,
+        _exec_info: ExecInfo<'_>,
+    ) -> Result<()> {
+        SheetScan::exec(context, bind_data, local_state, global_state, output)
+    }
+}
+
+impl DataSourceInitGlobalCallbacks for SheetSource {
+    fn init_global(
+        &self,
+        _context: &Context,
+        _bind_data: &ScanPlan,
+        _info: InitGlobalInfo<'_>,
+    ) -> Result<ScanProgress> {
+        Ok(ScanProgress::default())
+    }
+}
+
+impl DataSourceInitLocalCallbacks for SheetSource {
+    fn init_local(
+        &self,
+        context: &Context,
+        bind_data: &ScanPlan,
+        global_state: Option<&ScanProgress>,
+        _info: InitLocalInfo<'_>,
+    ) -> Result<SheetScan> {
+        SheetScan::open(context, bind_data, global_state)
+    }
+}
+
+impl DataSourceProgressCallbacks for SheetSource {
+    fn progress(
+        &self,
+        _context: &Context,
+        _bind_data: &ScanPlan,
+        global_state: Option<&ScanProgress>,
+    ) -> Result<Option<f64>> {
+        Ok(global_state.map(ScanProgress::fraction))
+    }
+}
+
+/// The scan of a sheet, with its progress reported to DuckDB.
+pub fn data_source() -> DataSourceBuilder<SheetSource> {
+    DataSourceBuilder::new(SheetSource)
+        .with_init_global()
+        .with_init_local()
+        .with_progress()
 }
 
 /// Where the text of the cells of a column goes: into the output, or into a vector that is cast afterwards.

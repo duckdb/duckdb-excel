@@ -19,7 +19,7 @@ fn try_connect() -> Result<Connection> {
     let connection = Environment::new()?
         .open(StorageLocation::InMemory)?
         .connect()?;
-    excel_core::register_functions!(&connection)?;
+    excel_core::register(&connection)?;
     Ok(connection)
 }
 

@@ -1,10 +1,11 @@
-//! Helpers of DuckDB that its C API does not offer, written to give the results DuckDB v2.0.1 gives.
+//! Helpers of DuckDB that its C API does not offer, written to give the results of the DuckDB the extension
+//! targets (`TARGET_DUCKDB_VERSION` in the `Makefile`).
 
 use std::collections::HashMap;
 
-/// The keywords DuckDB v2.0.1 lists as `reserved` or `type_function`, sorted; an identifier that is one of them
+/// The keywords the targeted DuckDB lists as `reserved` or `type_function`, sorted; an identifier that is one of them
 /// has to be quoted.
-const RESERVED_KEYWORDS: [&str; 111] = [
+const RESERVED_KEYWORDS: [&str; 112] = [
     "all",
     "analyse",
     "analyze",
@@ -68,6 +69,7 @@ const RESERVED_KEYWORDS: [&str; 111] = [
     "like",
     "limit",
     "map",
+    "match_recognize",
     "natural",
     "not",
     "notnull",
@@ -118,7 +120,7 @@ const RESERVED_KEYWORDS: [&str; 111] = [
     "with",
 ];
 
-/// The reserved and type-function keywords of DuckDB v2.0.1, sorted.
+/// The reserved and type-function keywords of the targeted DuckDB, sorted.
 pub fn reserved_keywords() -> &'static [&'static str] {
     &RESERVED_KEYWORDS
 }

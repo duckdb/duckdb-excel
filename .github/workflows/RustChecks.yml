@@ -16,6 +16,9 @@ env:
   CARGO_INCREMENTAL: "0"
   RUSTC_WRAPPER: sccache
   SCCACHE_GHA_ENABLED: "true"
+  # The bindings are generated from the headers of the DuckDB commit in TARGET_DUCKDB_VERSION (see the Makefile)
+  DUCKDB_INCLUDE_DIR: ${{ github.workspace }}/duckdb/src/include
+  DUCKDB_LIB_DIR: ${{ github.workspace }}/duckdb/src/include
 
 jobs:
   checks:
@@ -25,6 +28,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Checkout the DuckDB headers
+        uses: actions/checkout@v7
+        with:
+          repository: duckdb/duckdb
+          ref: 17c33f61e20eafb5e8fc35e5475a6e25385e6394
+          path: duckdb
+          sparse-checkout: src/include
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

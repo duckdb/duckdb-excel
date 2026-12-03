@@ -4,14 +4,10 @@ use duckdb_neo::{
     DuckDBType, Result,
     bind_arguments::{BindArgument, BindArguments},
     connection::Context,
-    data_chunk::DataChunk,
     file::FileSystem,
     logical_type::{LogicalType, LogicalTypeID},
     signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
-    table_function::{
-        BindFunctionHandle, ExecColumnInfo, InitColumnData, TableFunctionBuilder,
-        TableFunctionCallbacks,
-    },
+    table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
     types::{Any, DateValue, TimeValue, TimestampValue},
     value::Value,
 };
@@ -25,7 +21,7 @@ use crate::{
         names::{normalize_column_name, trim_whitespace},
         options::{NamedOptions, ReadOptions},
         resolve::{ColumnType, resolve_sheet},
-        scan::{ScanPlan, ScanProgress, SheetScan},
+        scan::{ScanPlan, SheetSource, data_source},
     },
 };
 
@@ -153,8 +149,6 @@ pub struct ReadXlsx;
 
 impl TableFunctionCallbacks for ReadXlsx {
     type BindData = ScanPlan;
-    type LocalState = SheetScan;
-    type GlobalState = ScanProgress;
 
     fn bind(
         &self,
@@ -198,51 +192,11 @@ impl TableFunctionCallbacks for ReadXlsx {
         }
         ScanPlan::new(file_path, layout, &options, types)
     }
-
-    fn init_global_state(
-        &self,
-        _context: &Context,
-        _bind_data: &ScanPlan,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<ScanProgress>> {
-        Ok(Some(ScanProgress::default()))
-    }
-
-    fn init_local_state(
-        &self,
-        context: &Context,
-        bind_data: &ScanPlan,
-        global_state: Option<&ScanProgress>,
-        _column_data: InitColumnData<'_>,
-    ) -> Result<Option<SheetScan>> {
-        SheetScan::open(context, bind_data, global_state)
-    }
-
-    fn exec(
-        &self,
-        context: &Context,
-        bind_data: &ScanPlan,
-        local_state: Option<&mut SheetScan>,
-        global_state: Option<&ScanProgress>,
-        output: &mut DataChunk<'_>,
-        _column_info: ExecColumnInfo<'_>,
-    ) -> Result<()> {
-        SheetScan::exec(context, bind_data, local_state, global_state, output)
-    }
-
-    fn progress(
-        &self,
-        _context: &Context,
-        _bind_data: &ScanPlan,
-        global_state: Option<&ScanProgress>,
-    ) -> Result<Option<f64>> {
-        Ok(global_state.map(ScanProgress::fraction))
-    }
 }
 
 /// `read_xlsx(file_path, header, all_varchar, ignore_errors, range, sheet, stop_at_empty, empty_as_varchar,
 /// normalize_names)`; everything but the path is optional and passed by name.
-pub fn table_function() -> TableFunctionBuilder<ReadXlsx> {
+pub fn table_function() -> TableFunctionBuilder<ReadXlsx, SheetSource> {
     let mut signature =
         SignatureBuilder::new().param(FunctionParameter::new::<String>("file_path"));
     for (name, setter) in &NAMED_PARAMETERS {
@@ -252,5 +206,5 @@ pub fn table_function() -> TableFunctionBuilder<ReadXlsx> {
             Setter::Varchar(_) => parameter.default_value(None::<String>),
         });
     }
-    TableFunctionBuilder::new(FUNCTION_NAME, signature, ReadXlsx).with_progress()
+    TableFunctionBuilder::new(FUNCTION_NAME, signature, ReadXlsx, data_source())
 }

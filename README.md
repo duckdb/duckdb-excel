@@ -133,19 +133,31 @@ Alternatively, when the `COPY TO ... FROM '<file>.xlsx'` syntax is used, no type
 
 # Building
 
-The extension is written in Rust on [duckdb-neo](https://crates.io/crates/duckdb-neo), a wrapper for DuckDB's v2 C API, and follows the [Rust extension template](https://github.com/duckdb/extension-template-rs). Building it needs the Rust toolchain, Python 3 with `venv`, Make and Git; DuckDB itself is not built.
+The extension is written in Rust on [duckdb-neo](https://github.com/okruitho/duckdb-rs/tree/neo-to-2.1/crates/duckdb-neo) (its `neo-to-2.1` branch), a wrapper for DuckDB's v2 C API, and follows the [Rust extension template](https://github.com/duckdb/extension-template-rs). Building it needs the Rust toolchain, libclang, Python 3 with `venv`, Make and Git.
+
+That branch of duckdb-neo needs DuckDB main. The extension uses the unstable C API, so a binary only loads into the exact DuckDB it was built for, `TARGET_DUCKDB_VERSION` in the `Makefile` (a development build of DuckDB identifies itself by its source id). The Rust bindings are generated with bindgen from the headers of a DuckDB checkout at that commit, and the tests run against its build:
+
+- `make` uses a `duckdb` checkout inside this repository (where the CI tools put it) if there is one, and `../duckdb` next to it otherwise; set `DUCKDB_SOURCE_DIR` to use another one. Its build is expected in `$(DUCKDB_SOURCE_DIR)/build/reldebug` (`DUCKDB_BUILD_DIR`), which `make reldebug` in DuckDB produces.
+- Plain `cargo` commands use `../duckdb` and `../duckdb/build/reldebug` (see `.cargo/config.toml`), unless `DUCKDB_INCLUDE_DIR` and `DUCKDB_LIB_DIR` are set.
 
 ```shell
 git clone --recurse-submodules <repo>
-make configure   # Python venv with DuckDB and its test runner
+make configure   # Python venv for the build scripts
 make debug       # build/debug/excel.duckdb_extension
 make test_debug  # SQL tests in test/sql
 ```
 
-`make release` and `make test_release` do the same for an optimized build. The extension uses the unstable C API, so a binary only loads into the exact DuckDB version it was built for (`TARGET_DUCKDB_VERSION` in the `Makefile`):
+`make release` and `make test_release` do the same for an optimized build. To load the extension:
 
 ```shell
 duckdb -unsigned -cmd "LOAD '$PWD/build/debug/excel.duckdb_extension';"
+```
+
+No Python wheel of DuckDB is at `TARGET_DUCKDB_VERSION`, so the SQL tests run with DuckDB's own test runner (`scripts/run_sql_tests.py`) instead of the Python one of the CI tools. Arguments to select tests can be passed to it directly:
+
+```shell
+python3 scripts/run_sql_tests.py --extension build/debug/excel.duckdb_extension \
+    --duckdb-source ../duckdb --duckdb-build ../duckdb/build/reldebug test/sql/excel/xlsx/copy_from.test
 ```
 
 The Cargo workspace has five crates:
@@ -158,7 +170,7 @@ The Cargo workspace has five crates:
 | `crates/native` (`excel`) | The loadable extension. |
 | `crates/wasm` (`excel_wasm`) | The extension for DuckDB-Wasm (`make wasm_eh`). |
 
-The first three have Rust tests; those of `excel_core` run against an in-process DuckDB:
+The first three have Rust tests; those of `excel_core` run against an in-process DuckDB, the `libduckdb` of the DuckDB build:
 
 ```shell
 cargo test -p excel_numformat -p excel_zip -p excel_core
