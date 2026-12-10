@@ -75,6 +75,7 @@ fn the_header_is_detected_forced_or_forbidden() {
 #[test]
 fn a_first_row_with_cells_that_are_not_strings_is_not_a_header() {
     let connection = connect();
+
     for (name, first_row) in [
         ("numbers", row(1, &[inline("A1", "a"), number("B1", 7)])),
         (
@@ -311,6 +312,7 @@ fn a_sheet_whose_rows_hold_nothing_is_like_one_without_rows() {
         .shared_strings(&["first"])
         .write("no_content.xlsx");
     let path = book.path();
+
     for arguments in [
         "",
         ", all_varchar = true",

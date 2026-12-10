@@ -89,6 +89,7 @@ impl ScanPlan {
                 "read_xlsx: the columns of the sheet do not match its range (is the file corrupted?)",
             ));
         }
+
         let columns = types
             .into_iter()
             .zip(&layout.columns)
@@ -322,6 +323,7 @@ impl Emitter<'_> {
         if casts == 0 {
             return self.write_texts(&targets, output, None);
         }
+
         let varchar = String::logical_type(self.context)?;
         let mut texts = DataChunk::create(self.context, vec![varchar; casts], true)?;
         let mut doubles =
@@ -360,6 +362,7 @@ impl Emitter<'_> {
             if column.conversion == Conversion::Text {
                 continue;
             }
+
             let is_present = index < present;
             let text = texts.get_vector_at::<String>(next_text)?;
             next_text += 1;
@@ -461,13 +464,15 @@ impl Emitter<'_> {
         if self.plan.ignore_errors {
             return Ok(());
         }
+
         let values = target.get_vector_at::<Unknown>(index)?;
-        let is_null = values.reader()?;
+        let reader = values.reader()?;
+
         for row in 0..self.batch.len() {
             let Some(text) = self.cell_text(row, column) else {
                 continue;
             };
-            if !text.is_empty() && is_null.is_null(row)? {
+            if !text.is_empty() && reader.is_null(row)? {
                 // The failure of the batch may be that of another cell, so this one is cast on its own.
                 let own = self.cast_alone(text, values.logical_type())?;
                 let reason = own.as_ref().unwrap_or(&failure);
@@ -527,6 +532,7 @@ impl Emitter<'_> {
         if let Some(vector) = vector.as_mut() {
             vector.set_size(rows)?;
         }
+
         let mut writer = vector.as_mut().map(Vector::writer).transpose()?;
         for (row, serial) in serials.iter().enumerate() {
             let value = match serial.map(|serial| (*serial, convert(*serial))) {

@@ -303,6 +303,7 @@ fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
 fn the_fixtures_are_the_workbooks_made_here() {
     let directory = fixture(HANDMADE);
     let rewrite = std::env::var_os("EXCEL_WRITE_FIXTURES").is_some();
+
     for (name, make) in WORKBOOKS {
         let path = Path::new(&directory).join(name);
         let made = make();
@@ -310,9 +311,11 @@ fn the_fixtures_are_the_workbooks_made_here() {
             std::fs::create_dir_all(&directory).expect("a writable fixture directory");
             std::fs::write(&path, &made).expect("a writable fixture");
         }
+
         let stored = std::fs::read(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(parts(&stored), parts(&made), "{name}");
     }
+
     let mut names: Vec<String> = std::fs::read_dir(&directory)
         .expect("the fixture directory")
         .map(|entry| entry.expect("a directory entry").file_name())

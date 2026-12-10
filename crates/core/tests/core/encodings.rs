@@ -143,6 +143,7 @@ fn every_part_has_its_own_encoding() {
         "xl/sharedStrings.xml",
         "xl/worksheets/sheet2.xml",
     ];
+
     for (index, part) in parts.iter().enumerate() {
         let encoded = book.write_with("mixed.xlsx", |name, content| {
             if name != *part {
@@ -343,6 +344,7 @@ fn a_part_must_be_in_the_encoding_it_declares_and_other_encodings_are_not_read()
         }
     }
     let connection = connect();
+
     for encoding in ["UTF-8", "utf-8", "US-ASCII"] {
         let file = Workbook::new()
             .sheet("S", "")

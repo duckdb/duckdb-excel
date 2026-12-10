@@ -85,6 +85,7 @@ impl<R: Read + Seek> ZipReader<R> {
         if self.open.is_some() {
             return Err(misuse("cannot open a ZIP entry while another one is open"));
         }
+
         let (entry, record) = self.stored_entry(index)?;
         let name = &entry.name;
         record.refuse_encrypted(name)?;
@@ -201,6 +202,7 @@ impl<R: Read + Seek> ZipReader<R> {
         if !deflated {
             return Decoder::Stored;
         }
+
         let inflater = match self.idle_inflater.take() {
             Some(mut inflater) => {
                 inflater.reset(false);
@@ -262,6 +264,7 @@ fn local_header_len(header: &[u8]) -> io::Result<usize> {
     if header.u32() != Some(LOCAL_HEADER_SIGNATURE) {
         return Err(invalid("ZIP entry does not start with a local file header"));
     }
+
     let lengths = header
         .bytes(LOCAL_HEADER_LEN - 8)
         .and_then(|_| Some((header.u16()?, header.u16()?)));
@@ -334,6 +337,7 @@ impl<R: Read + Seek> Source<R> {
         if self.unread == 0 {
             return Ok(false);
         }
+
         let wanted = self.unread.min(self.buffer.len() as u64) as usize;
         let count = read_some(
             &mut self.inner,
@@ -357,6 +361,7 @@ impl<R: Read + Seek> Source<R> {
         if !self.has_input()? {
             return Ok(0);
         }
+
         let available = self.available();
         let count = available.len().min(output.len());
         output[..count].copy_from_slice(&available[..count]);

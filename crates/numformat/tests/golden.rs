@@ -19,6 +19,7 @@ fn unescape(text: &str) -> Vec<u8> {
             result.push(byte);
             continue;
         }
+
         let escaped = bytes[index];
         index += 1;
         match escaped {

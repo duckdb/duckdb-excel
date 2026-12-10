@@ -56,6 +56,7 @@ impl Date {
                 break;
             }
         }
+
         let mut month = 1u16;
         while month < 12 && remaining as u64 > u64::from(days_in_month(month, year)) {
             remaining -= i64::from(days_in_month(month, year));

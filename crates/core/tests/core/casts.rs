@@ -1,13 +1,39 @@
 //! How cell text becomes values of the column types, and what happens to cells that do not convert.
 
 use crate::support::{
-    Workbook, connect, execute, execute_error, inline, number, numbered_rows, query, query_error,
-    row, shared, styled, typed, write_sheet,
+    Workbook, connect, describe, execute, execute_error, inline, number, numbered_rows, query,
+    query_error, row, shared, styled, typed, write_sheet,
 };
 
 fn headed(rows: &[String]) -> String {
     let header = row(1, &[inline("A1", "a"), inline("B1", "b")]);
     format!("{header}{}", rows.concat())
+}
+
+fn temporal_header() -> String {
+    row(
+        1,
+        &[inline("A1", "d"), inline("B1", "t"), inline("C1", "ts")],
+    )
+}
+
+fn temporal_row(number: u32, serial: &str) -> String {
+    row(
+        number,
+        &[
+            styled(&format!("A{number}"), serial, 1),
+            styled(&format!("B{number}"), serial, 2),
+            styled(&format!("C{number}"), serial, 3),
+        ],
+    )
+}
+
+fn temporal_sheet(serials: &[&str]) -> String {
+    let rows: String = (2..)
+        .zip(serials)
+        .map(|(number, serial)| temporal_row(number, serial))
+        .collect();
+    format!("{}{rows}", temporal_header())
 }
 
 #[test]
@@ -216,6 +242,7 @@ fn the_reason_is_not_that_of_a_cell_in_an_earlier_batch() {
     .concat();
     let book = write_sheet("reason_by_batch.xlsx", &sheet);
     let path = book.path();
+
     for select in ["*", "count(*)", "label"] {
         assert_eq!(
             query_error(
@@ -331,6 +358,7 @@ fn serial_numbers_that_are_no_value_of_the_column_type_do_not_convert() {
         )
     };
     let reason = "Invalid Input Error: read_xlsx: Failed to parse cell";
+
     for (range, cell_and_reason) in [
         (
             "C3:C3",
@@ -465,32 +493,6 @@ fn the_values_a_serial_number_becomes_are_ones_duckdb_accepts() {
     }
 }
 
-fn temporal_header() -> String {
-    row(
-        1,
-        &[inline("A1", "d"), inline("B1", "t"), inline("C1", "ts")],
-    )
-}
-
-fn temporal_row(number: u32, serial: &str) -> String {
-    row(
-        number,
-        &[
-            styled(&format!("A{number}"), serial, 1),
-            styled(&format!("B{number}"), serial, 2),
-            styled(&format!("C{number}"), serial, 3),
-        ],
-    )
-}
-
-fn temporal_sheet(serials: &[&str]) -> String {
-    let rows: String = (2..)
-        .zip(serials)
-        .map(|(number, serial)| temporal_row(number, serial))
-        .collect();
-    format!("{}{rows}", temporal_header())
-}
-
 #[test]
 fn serial_numbers_below_61_are_the_days_a_spreadsheet_shows() {
     let connection = connect();
@@ -532,6 +534,7 @@ fn a_workbook_that_counts_from_1904_has_its_dates_four_years_later() {
         "2023-03-15|12:00:00|2023-03-15 12:00:00",
         "1903-12-31|00:00:00|1903-12-31 00:00:00",
     ];
+
     for value in ["1", "true", "on"] {
         let book = Workbook::new()
             .sheet("S", &sheet)
@@ -666,7 +669,7 @@ fn infinite_numbers_in_date_columns_are_infinite_dates() {
     let path = book.path();
     let sql = format!("FROM read_xlsx('{path}')");
     assert_eq!(
-        crate::support::describe(&connection, &sql),
+        describe(&connection, &sql),
         ["d DATE", "ts TIMESTAMP", "t TIME"]
     );
     assert_eq!(
@@ -874,6 +877,7 @@ fn columns_a_query_does_not_ask_for_are_converted_too() {
     };
     let text_for_a_day = write_sheet("unasked_columns.xlsx", &sheet(inline("B3", "soon")));
     let serial_out_of_range = write_sheet("unasked_serials.xlsx", &sheet(styled("B3", 44198, 1)));
+
     for select in ["count(*)", "label", "day", "*"] {
         assert_eq!(
             query_error(
@@ -899,6 +903,7 @@ fn columns_a_query_does_not_ask_for_are_converted_too() {
             "{select}"
         );
     }
+
     let path = text_for_a_day.path();
     assert_eq!(
         query(

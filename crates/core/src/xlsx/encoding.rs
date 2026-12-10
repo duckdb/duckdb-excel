@@ -44,6 +44,7 @@ impl Encoding {
             [_, 0, ..] => return Some((Encoding::Utf16Le, 0)),
             _ => {}
         }
+
         let (body, skipped) = match start.strip_prefix(UTF8_BOM) {
             Some(body) => (body, UTF8_BOM.len()),
             None if UTF8_BOM.starts_with(start) => return more(),
@@ -63,6 +64,7 @@ impl Encoding {
             Some(_) => return Some((Encoding::Utf8, 0)),
             None => return more(),
         }
+
         let Some(end) = declaration.windows(2).position(|pair| pair == b"?>") else {
             return more();
         };
@@ -245,6 +247,7 @@ impl Transcoder {
             if room.len() < MAX_CHARACTER_LEN {
                 return Ok(written);
             }
+
             let raw = self.raw.get(self.start..self.end).unwrap_or_default();
             let Some((character, len)) = self.scheme.next_character(raw)? else {
                 return Ok(written);
@@ -276,6 +279,7 @@ impl Scheme {
         if let Some(character) = char::from_u32(u32::from(unit)) {
             return Ok(Some((character, 2)));
         }
+
         let Some(low) = raw
             .get(2..)
             .and_then(|rest| utf16_unit(rest, is_big_endian))

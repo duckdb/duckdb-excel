@@ -28,8 +28,10 @@ fn exercise(archive: &[u8]) {
                     break;
                 }
             }
+
             let _ = reader.close_entry();
         }
+
         let _ = copies.copy_entry(&mut reader, index);
     }
 }
@@ -122,6 +124,7 @@ fn every_byte_mutated() {
 #[test]
 fn random_bytes_mutated() {
     let archives = small_archives();
+
     for round in 0..20_000 {
         let archive = &archives[round % archives.len()];
         let mut mutated = archive.clone();
@@ -136,6 +139,7 @@ fn random_bytes_mutated() {
 #[test]
 fn wrong_checksum() {
     let content = rows(20_000);
+
     for mut entry in [
         RawEntry::deflated("a.xml", &content),
         RawEntry::stored("a.xml", &content),
@@ -180,6 +184,7 @@ fn corrupt_data() {
 #[test]
 fn bomb_that_understates_its_size() {
     let content = vec![b'A'; 8 << 20];
+
     for stated in [0, 100, 70_000] {
         let mut entry = RawEntry::deflated("bomb.xml", &content);
         entry.uncompressed_size = stated;
@@ -197,6 +202,7 @@ fn bomb_that_understates_its_size() {
 #[test]
 fn entry_that_overstates_its_size() {
     let content = rows(1000);
+
     for stated in [1001, 1 << 30, u64::from(u32::MAX) - 1] {
         let mut entry = RawEntry::deflated("short.xml", &content);
         entry.uncompressed_size = stated;
@@ -241,6 +247,7 @@ fn stored_entry_with_two_sizes() {
 #[test]
 fn entry_data_outside_the_file() {
     let content = noise(100, 1);
+
     for compressed_size in [5000, u64::from(u32::MAX) - 1, u64::MAX, u64::MAX - 40] {
         let mut entry = RawEntry::deflated("a.bin", &content);
         entry.compressed_size = compressed_size;
@@ -262,6 +269,7 @@ fn entry_header_outside_the_file_or_elsewhere() {
     let entry = RawEntry::stored("a.txt", b"abcdefgh");
     let body = entry.local_record();
     let directory_offset = body.len() as u64;
+
     for header_offset in [
         1,
         20,
@@ -307,6 +315,7 @@ fn directory_outside_the_file() {
         (2, len, offset),
         (u64::from(u16::MAX), len, offset),
     ];
+
     for (count, len, offset) in cases {
         let mut archive = body.clone();
         archive.extend_from_slice(&end_records(count, len, offset, false, b""));
@@ -341,6 +350,7 @@ fn unsupported_features() {
 fn multi_disk_archive() {
     let good = RawArchive::of(vec![RawEntry::stored("a.txt", b"abc")]).build();
     let end = good.len() - 22;
+
     for (field, value) in [(4, 1u16), (6, 1), (8, 0), (8, 2)] {
         let mut archive = good.clone();
         archive[end + field..end + field + 2].copy_from_slice(&value.to_le_bytes());
@@ -414,6 +424,7 @@ fn directory_cost_does_not_follow_what_the_file_states() {
         (1 << 40, true, 1 << 50, false),
         (1 << 40, true, u64::MAX, false),
     ];
+
     for (zeros, zip64, count, readable) in cases {
         let mut file = Sparse::new();
         file.append(RawEntry::stored("a", b"").central_header(0));
@@ -425,6 +436,7 @@ fn directory_cost_does_not_follow_what_the_file_states() {
             Ok(reader) => assert!(readable && reader.entries().len() == 1),
             Err(error) => assert!(!readable && error.kind() == ErrorKind::InvalidData),
         }
+
         let log = log.borrow();
         let largest_read = log.reads.iter().map(|(_, count)| *count).max();
         assert!(
@@ -445,6 +457,7 @@ fn entry_count_that_disagrees_with_the_directory() {
         archive[counts + 2..counts + 4].copy_from_slice(&count.to_le_bytes());
         archive
     };
+
     for understated in [0, 1] {
         let archive = with_count(understated);
         let mut reader = open(&archive).unwrap();
@@ -470,6 +483,7 @@ fn directory_followed_by_something_else() {
     .body_and_directory();
     let offset = body.len() as u64;
     let digital_signature = b"PK\x05\x05\x04\x00sign";
+
     for trailer in [&digital_signature[..], &[0; 100], &[0; 3]] {
         let mut archive = body.clone();
         archive.extend_from_slice(&directory);

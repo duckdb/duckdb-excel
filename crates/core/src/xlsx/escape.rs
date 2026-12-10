@@ -186,6 +186,7 @@ fn escaped_character(text: &[u8]) -> Option<(Option<char>, usize)> {
     if !(0xD800..0xDC00).contains(&unit) {
         return Some((char::from_u32(unit), ESCAPE_LEN));
     }
+
     let low = text
         .get(ESCAPE_LEN..)
         .and_then(escaped_unit)

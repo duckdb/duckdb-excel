@@ -80,6 +80,7 @@ impl TextEdit for Text {
         if position > self.len() {
             return Err(FormatError);
         }
+
         let end = position.saturating_add(count).min(self.len());
         self.drain(position..end);
         Ok(())

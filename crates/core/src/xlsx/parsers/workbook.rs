@@ -131,6 +131,7 @@ impl XmlHandler for WorkbookParser {
     fn start_element(&mut self, name: &str, attributes: &Attributes<'_>) -> Result<Flow> {
         self.depth += 1;
         let attributes = attributes.all()?;
+
         for (attribute, value) in &attributes {
             if let Some(prefix) = attribute.strip_prefix("xmlns:") {
                 self.declare(prefix, value);

@@ -190,6 +190,7 @@ impl<W: Write> ZipWriter<W> {
         if self.open.is_some() {
             return Err(misuse("cannot finish a ZIP archive while an entry is open"));
         }
+
         let directory_offset = classic(self.output.offset).ok_or_else(archive_too_large)?;
         let directory_len =
             classic(self.central_directory.len() as u64).ok_or_else(archive_too_large)?;
@@ -264,6 +265,7 @@ impl<W: Write> Output<W> {
             if self.buffer.len() == self.buffer.capacity() {
                 self.drain()?;
             }
+
             let deflater = &mut self.deflater;
             let (consumed_before, produced_before) = (deflater.total_in(), deflater.total_out());
             let status = deflater
@@ -292,6 +294,7 @@ impl<W: Write> Output<W> {
             if self.buffer.is_empty() && bytes.len() >= space {
                 return self.inner.write_all(bytes);
             }
+
             let (fitting, rest) = bytes.split_at(space.min(bytes.len()));
             self.buffer.extend_from_slice(fitting);
             if rest.is_empty() {

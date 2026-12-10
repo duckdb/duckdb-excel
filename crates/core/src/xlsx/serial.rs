@@ -64,6 +64,7 @@ fn time_of_day_micros(serial: f64, day: f64) -> i64 {
     // rounding of the product.
     let step = (serial.abs().next_up() - serial.abs()) * MICROS_PER_DAY as f64;
     let tolerance = (step * 1.01).max(NOISE_MICROS);
+
     for unit in [1e6, 1e3] {
         let rounded = (exact / unit).round() * unit;
         if (rounded - exact).abs() <= tolerance {
@@ -77,10 +78,12 @@ fn serial_to_micros(serial: f64, system: DateSystem) -> Result<i128, SerialError
     if !serial.is_finite() {
         return Err(SerialError::NotFinite);
     }
+
     let day = serial.floor();
     if day.abs() > MAX_SERIAL_DAYS {
         return Err(SerialError::OutOfRange);
     }
+
     let micros_per_day = i128::from(MICROS_PER_DAY);
     let since_zero = day as i128 * micros_per_day + i128::from(time_of_day_micros(serial, day));
     let days_to_1970 = match system {
@@ -105,6 +108,7 @@ pub fn serial_to_timestamp(serial: f64, system: DateSystem) -> Result<i64, Seria
             -INFINITE_TIMESTAMP
         });
     }
+
     let micros = serial_to_micros(serial, system)?;
     if !TIMESTAMP_RANGE.contains(&micros) {
         return Err(SerialError::OutOfRange);
@@ -122,6 +126,7 @@ pub fn serial_to_date(serial: f64, system: DateSystem) -> Result<i32, SerialErro
             -INFINITE_DATE
         });
     }
+
     let days = serial_to_micros(serial, system)?.div_euclid(i128::from(MICROS_PER_DAY));
     if !DATE_RANGE.contains(&days) {
         return Err(SerialError::OutOfRange);
@@ -135,6 +140,7 @@ pub fn serial_to_time(serial: f64) -> Result<i64, SerialError> {
     if serial == 1.0 {
         return Ok(MICROS_PER_DAY);
     }
+
     let micros = serial_to_micros(serial, DateSystem::Since1900)?;
     i64::try_from(micros.rem_euclid(i128::from(MICROS_PER_DAY)))
         .map_err(|_| SerialError::OutOfRange)
@@ -156,6 +162,7 @@ pub fn epoch_micros_to_serial(micros: i64, system: DateSystem) -> f64 {
     if micros.unsigned_abs() == INFINITE_TIMESTAMP.unsigned_abs() {
         return f64::INFINITY.copysign(micros as f64);
     }
+
     let epoch_day = micros.div_euclid(MICROS_PER_DAY);
     let day = epoch_day + days_from_serial_zero_to_1970(epoch_day, system);
     // The whole day is added last, which leaves a single rounding that reading the number back undoes.
@@ -168,6 +175,7 @@ pub fn epoch_days_to_serial(days: i32, system: DateSystem) -> f64 {
     if days.unsigned_abs() == INFINITE_DATE.unsigned_abs() {
         return f64::INFINITY.copysign(f64::from(days));
     }
+
     let epoch_day = i64::from(days);
     (epoch_day + days_from_serial_zero_to_1970(epoch_day, system)) as f64
 }

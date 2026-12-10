@@ -1,8 +1,8 @@
 //! The scan of `read_xlsx`: batches, rows the sheet leaves out, ranges past the data, and scans that end early.
 
 use crate::support::{
-    Workbook, connect, inline, number, numbered_rows, query, query_error, row, shared,
-    shared_without_index, shared_without_value, typed, write_sheet,
+    Workbook, column_letters, connect, fixture, inline, number, numbered_rows, query, query_error,
+    row, shared, shared_without_index, shared_without_value, typed, write_sheet,
 };
 
 const HEADER: &str = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>label</t></is></c></row>"#;
@@ -51,6 +51,7 @@ fn rows_come_in_sheet_order_over_many_batches() {
 #[test]
 fn batch_boundaries() {
     let connection = connect();
+
     for rows in [1, 2047, 2048, 2049, 4095, 4096, 4097] {
         let book = write_sheet(
             "boundary.xlsx",
@@ -168,7 +169,7 @@ fn an_empty_row_element_stands_for_the_rows_left_out_before_it() {
 #[test]
 fn a_range_whose_first_row_wraps_around_starts_before_the_sheet() {
     let connection = connect();
-    let path = crate::support::fixture("google_sheets.xlsx");
+    let path = fixture("google_sheets.xlsx");
     assert_eq!(
         query(
             &connection,
@@ -414,7 +415,7 @@ fn shared_and_inline_strings_fill_text_columns() {
 fn wide_sheets_come_out_cell_for_cell() {
     let connection = connect();
     let (width, height) = (300, 400);
-    let name = |column: usize| crate::support::column_letters(column);
+    let name = |column: usize| column_letters(column);
     let header: Vec<String> = (0..width)
         .map(|column| inline(&format!("{}1", name(column)), &format!("c{column}")))
         .collect();
@@ -440,10 +441,12 @@ fn wide_sheets_come_out_cell_for_cell() {
         .shared_strings(&["zero", "one", "two"])
         .write("wide.xlsx");
     let path = book.path();
+
     for arguments in ["", ", all_varchar = true"] {
         let source = format!(
             "(SELECT row_number() OVER () - 1 AS i, * FROM read_xlsx('{path}'{arguments}))"
         );
+
         for column in [0, 8, 9, 299] {
             let value = match column % 10 {
                 9 => format!("'s' || i || '_{column}'"),
@@ -634,6 +637,7 @@ fn a_scan_that_is_only_counted_still_checks_every_column() {
     let book = write_sheet("counted.xlsx", &sheet);
     let path = book.path();
     let expected = "Invalid Input Error: read_xlsx: Failed to parse cell 'B3': Could not convert string 'bad' to DOUBLE";
+
     for sql in [
         format!("SELECT count(*) FROM read_xlsx('{path}')"),
         format!("SELECT id FROM read_xlsx('{path}')"),

@@ -103,6 +103,7 @@ impl<'a> Attributes<'a> {
             self.checked.set(true);
             return Ok(values);
         }
+
         let mut values = [const { None }; N];
         self.for_each(|name, value| {
             if let Some(index) = names.iter().position(|wanted| *wanted == name) {
@@ -139,6 +140,7 @@ impl<'a> Attributes<'a> {
             if attribute.value.contains('<') {
                 return Err(self.error("'<' in an attribute value"));
             }
+
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|error| self.error(error))?;
@@ -170,6 +172,7 @@ impl<'a> Attributes<'a> {
             if name_start == at && count > 0 {
                 return None;
             }
+
             let name_end = name_start + run_len(bytes.get(name_start..)?, is_name_byte);
             let quote = match bytes.get(name_end..)? {
                 [b'=', quote @ (b'"' | b'\''), ..] => *quote,
@@ -182,6 +185,7 @@ impl<'a> Attributes<'a> {
             if bytes.get(value_end) != Some(&quote) {
                 return None;
             }
+
             let name = raw.get(name_start..name_end)?;
             if name.is_empty() || seen.iter().take(count).any(|known| *known == name) {
                 return None;
@@ -270,6 +274,7 @@ impl<R: Read> Source<R> {
         if self.bytes_read - self.event_start > self.limit as u64 {
             return Err(io::Error::other(Oversized));
         }
+
         let count = match &mut self.input {
             Input::Unread => None,
             Input::Utf8 => Some(read_some(&mut self.inner, &mut self.buffer)?),
@@ -415,6 +420,7 @@ impl<R: Read> XmlReader<R> {
         if self.done {
             return Ok(Parsed::Done);
         }
+
         let parsed = self.parse_events(handler);
         self.done |= !matches!(parsed, Ok(Parsed::Paused));
         parsed
@@ -446,6 +452,7 @@ impl<R: Read> XmlReader<R> {
             {
                 return Err(parse_error(position, "invalid character"));
             }
+
             let (has_carriage_return, has_closing_bracket) =
                 (source.has_carriage_return, source.has_closing_bracket);
             let at_start = std::mem::take(&mut self.at_start);
@@ -538,10 +545,12 @@ fn start_element<H: XmlHandler>(
     if depth == 0 && has_root {
         return Err(parse_error(position, "junk after document element"));
     }
+
     let name = tag.name().0;
     if !is_name(name) {
         return Err(parse_error(position, "invalid element name"));
     }
+
     let attributes = Attributes {
         tag,
         position,

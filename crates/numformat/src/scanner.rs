@@ -107,220 +107,6 @@ pub(crate) struct FormatScanner {
     has_currency: bool,
 }
 
-fn is_digit_placeholder(byte: u8) -> bool {
-    matches!(byte, b'#' | b'0' | b'?')
-}
-
-fn has_unquoted_currency(format: &[u8]) -> bool {
-    let mut quoted = false;
-    let mut previous = None;
-    for &byte in format {
-        if byte == b'"' {
-            quoted = match previous {
-                None => true,
-                Some(previous) if quoted => previous == 0,
-                Some(previous) => previous != b'\\',
-            };
-        } else if byte == locale::CURRENCY_SYMBOL
-            && !quoted
-            && !matches!(previous, Some(b'"' | b'\\'))
-        {
-            return true;
-        }
-        previous = Some(byte);
-    }
-    false
-}
-
-fn remove_quotes(text: &mut Text) -> bool {
-    if text.len() < 2 {
-        return false;
-    }
-    if text[0] == b'"' && text[text.len() - 1] == b'"' {
-        text.pop();
-        text.remove(0);
-        true
-    } else if text[0] == b'\\' {
-        text.remove(0);
-        true
-    } else {
-        false
-    }
-}
-
-fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatError> {
-    enum State {
-        Start,
-        Escaped,
-        Quoted,
-        Word,
-        Second,
-    }
-    let mut kind = SymbolKind::None;
-    let mut state = State::Start;
-    let mut symbol = Text::new();
-    while *position < format.len() {
-        let start = *position;
-        let token = format[start];
-        *position += 1;
-        match state {
-            State::Start => match token {
-                b'#' | b'0' | b'?' | b'%' | b'@' | b'[' | b']' | b',' | b'.' | b'/' | b'\''
-                | b' ' | b':' | b'-' => {
-                    kind = SymbolKind::Delimiter;
-                    symbol.push(token);
-                    break;
-                }
-                b'*' => {
-                    kind = SymbolKind::Star;
-                    symbol.push(token);
-                    state = State::Second;
-                }
-                b'_' => {
-                    kind = SymbolKind::Blank;
-                    symbol.push(token);
-                    state = State::Second;
-                }
-                b'"' => {
-                    kind = SymbolKind::String;
-                    symbol.push(token);
-                    state = State::Quoted;
-                }
-                b'\\' => {
-                    kind = SymbolKind::String;
-                    symbol.push(token);
-                    state = State::Escaped;
-                }
-                b'$' | b'+' | b'(' | b')' => {
-                    kind = SymbolKind::String;
-                    symbol.push(token);
-                    break;
-                }
-                _ if token.is_ascii_alphabetic() => {
-                    let Some(keyword) = Keyword::at_start_of(&format[start..]) else {
-                        symbol.push(token);
-                        state = State::Word;
-                        continue;
-                    };
-                    let (symbol, end) = keyword_symbol(format, start, keyword)?;
-                    *position = end;
-                    return Ok(symbol);
-                }
-                _ => {
-                    kind = if token.is_ascii_digit() {
-                        SymbolKind::Digit
-                    } else {
-                        SymbolKind::String
-                    };
-                    symbol.push(token);
-                    break;
-                }
-            },
-            State::Escaped | State::Second => {
-                symbol.push(token);
-                break;
-            }
-            State::Quoted => {
-                symbol.push(token);
-                if token == b'"' {
-                    break;
-                }
-            }
-            State::Word => {
-                kind = SymbolKind::String;
-                if token.is_ascii_alphabetic() {
-                    if Keyword::at_start_of(&format[start..]).is_some() {
-                        *position = start;
-                        break;
-                    }
-                    symbol.push(token);
-                    continue;
-                }
-                // The slash of a split "A/P" or "AM/PM" stays in the word.
-                if token == b'/' && is_split_am_pm(&symbol, format, *position)? {
-                    symbol.push(token);
-                    continue;
-                }
-                *position = start;
-                break;
-            }
-        }
-    }
-    if matches!(state, State::Word) {
-        kind = SymbolKind::String;
-    }
-    Ok(Symbol { kind, text: symbol })
-}
-
-fn keyword_symbol(
-    format: &[u8],
-    start: usize,
-    mut keyword: Keyword,
-) -> Result<(Symbol, usize), FormatError> {
-    let mut position = start + keyword.spelling().len();
-    let mut text = format[start..position].to_vec();
-    // An E is the exponent of a scientific format if a sign or a digit follows.
-    if keyword == Keyword::EraYear {
-        match format.at(position)? {
-            sign @ (b'+' | b'-') => {
-                text.push(sign);
-                keyword = Keyword::Exponent;
-                position += 1;
-            }
-            b'0' | b'#' => keyword = Keyword::Exponent,
-            _ => {}
-        }
-    }
-    let kind = SymbolKind::Keyword(keyword);
-    Ok((Symbol { kind, text }, position))
-}
-
-fn is_split_am_pm(word: &[u8], format: &[u8], after_slash: usize) -> Result<bool, FormatError> {
-    if !matches!(format.at(after_slash)?, b'P' | b'p') {
-        return Ok(false);
-    }
-    Ok(match word {
-        [b'A' | b'a'] => true,
-        [b'A' | b'a', b'M' | b'm'] => matches!(format.at(after_slash + 1)?, b'M' | b'm'),
-        _ => false,
-    })
-}
-
-fn push_literal(format: &mut Text, text: &[u8], format_type: FormatType) {
-    match *text {
-        // Simple escapes lose their backslash where it has no function.
-        [b'\\', escaped @ (b'+' | b'-')] => format.push(escaped),
-        [b'\\', escaped @ (b' ' | b'.' | b'/')] => {
-            let keeps_backslash = match escaped {
-                b'.' => !format_type.has_date() || format_type.has_time(),
-                b'/' => format_type.has_date(),
-                _ => false,
-            } || format_type == FormatType::Fraction;
-            if keeps_backslash {
-                format.extend_from_slice(text);
-            } else {
-                format.push(escaped);
-            }
-        }
-        _ => format.extend_from_slice(text),
-    }
-}
-
-fn time_keyword_part(keyword: Keyword, is_time: bool) -> Option<bool> {
-    match keyword {
-        Keyword::AmPm
-        | Keyword::AP
-        | Keyword::Minute
-        | Keyword::Minute2
-        | Keyword::Hour
-        | Keyword::Hour2
-        | Keyword::Second
-        | Keyword::Second2 => Some(true),
-        _ if !is_time && keyword.is_date() => Some(false),
-        _ => None,
-    }
-}
-
 impl FormatScanner {
     pub(crate) fn new() -> FormatScanner {
         FormatScanner {
@@ -485,6 +271,7 @@ impl FormatScanner {
         if index == 0 || index >= self.count() {
             return None;
         }
+
         let mut index = index - 1;
         while index > 0 && !self.kind(index).is_keyword() {
             index -= 1;
@@ -496,6 +283,7 @@ impl FormatScanner {
         if index + 1 >= self.count() {
             return None;
         }
+
         let mut index = index + 1;
         while index + 1 < self.count() && !self.kind(index).is_keyword() {
             index += 1;
@@ -507,6 +295,7 @@ impl FormatScanner {
         if index == 0 || index >= self.count() {
             return SymbolKind::None;
         }
+
         let mut index = index - 1;
         while index > 0 && self.kind(index) == SymbolKind::Empty {
             index -= 1;
@@ -525,6 +314,7 @@ impl FormatScanner {
         if index == 0 || index >= self.count() {
             return b' ';
         }
+
         let mut index = index - 1;
         while index > 0 && self.is_skipped_for_neighbours(index) {
             index -= 1;
@@ -536,6 +326,7 @@ impl FormatScanner {
         if index + 1 >= self.count() {
             return b' ';
         }
+
         let mut index = index + 1;
         while index + 1 < self.count() && self.is_skipped_for_neighbours(index) {
             index += 1;
@@ -775,6 +566,7 @@ impl FormatScanner {
         if failure {
             return Ok(self.position);
         }
+
         let info = &self.info;
         let incomplete = match info.format_type {
             FormatType::Scientific => {
@@ -1440,5 +1232,220 @@ impl FormatScanner {
             }
         }
         Ok(())
+    }
+}
+
+fn is_digit_placeholder(byte: u8) -> bool {
+    matches!(byte, b'#' | b'0' | b'?')
+}
+
+fn has_unquoted_currency(format: &[u8]) -> bool {
+    let mut quoted = false;
+    let mut previous = None;
+    for &byte in format {
+        if byte == b'"' {
+            quoted = match previous {
+                None => true,
+                Some(previous) if quoted => previous == 0,
+                Some(previous) => previous != b'\\',
+            };
+        } else if byte == locale::CURRENCY_SYMBOL
+            && !quoted
+            && !matches!(previous, Some(b'"' | b'\\'))
+        {
+            return true;
+        }
+        previous = Some(byte);
+    }
+    false
+}
+
+fn remove_quotes(text: &mut Text) -> bool {
+    if text.len() < 2 {
+        return false;
+    }
+    if text[0] == b'"' && text[text.len() - 1] == b'"' {
+        text.pop();
+        text.remove(0);
+        true
+    } else if text[0] == b'\\' {
+        text.remove(0);
+        true
+    } else {
+        false
+    }
+}
+
+fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatError> {
+    enum State {
+        Start,
+        Escaped,
+        Quoted,
+        Word,
+        Second,
+    }
+    let mut kind = SymbolKind::None;
+    let mut state = State::Start;
+    let mut symbol = Text::new();
+    while *position < format.len() {
+        let start = *position;
+        let token = format[start];
+        *position += 1;
+        match state {
+            State::Start => match token {
+                b'#' | b'0' | b'?' | b'%' | b'@' | b'[' | b']' | b',' | b'.' | b'/' | b'\''
+                | b' ' | b':' | b'-' => {
+                    kind = SymbolKind::Delimiter;
+                    symbol.push(token);
+                    break;
+                }
+                b'*' => {
+                    kind = SymbolKind::Star;
+                    symbol.push(token);
+                    state = State::Second;
+                }
+                b'_' => {
+                    kind = SymbolKind::Blank;
+                    symbol.push(token);
+                    state = State::Second;
+                }
+                b'"' => {
+                    kind = SymbolKind::String;
+                    symbol.push(token);
+                    state = State::Quoted;
+                }
+                b'\\' => {
+                    kind = SymbolKind::String;
+                    symbol.push(token);
+                    state = State::Escaped;
+                }
+                b'$' | b'+' | b'(' | b')' => {
+                    kind = SymbolKind::String;
+                    symbol.push(token);
+                    break;
+                }
+                _ if token.is_ascii_alphabetic() => {
+                    let Some(keyword) = Keyword::at_start_of(&format[start..]) else {
+                        symbol.push(token);
+                        state = State::Word;
+                        continue;
+                    };
+                    let (symbol, end) = keyword_symbol(format, start, keyword)?;
+                    *position = end;
+                    return Ok(symbol);
+                }
+                _ => {
+                    kind = if token.is_ascii_digit() {
+                        SymbolKind::Digit
+                    } else {
+                        SymbolKind::String
+                    };
+                    symbol.push(token);
+                    break;
+                }
+            },
+            State::Escaped | State::Second => {
+                symbol.push(token);
+                break;
+            }
+            State::Quoted => {
+                symbol.push(token);
+                if token == b'"' {
+                    break;
+                }
+            }
+            State::Word => {
+                kind = SymbolKind::String;
+                if token.is_ascii_alphabetic() {
+                    if Keyword::at_start_of(&format[start..]).is_some() {
+                        *position = start;
+                        break;
+                    }
+                    symbol.push(token);
+                    continue;
+                }
+                // The slash of a split "A/P" or "AM/PM" stays in the word.
+                if token == b'/' && is_split_am_pm(&symbol, format, *position)? {
+                    symbol.push(token);
+                    continue;
+                }
+                *position = start;
+                break;
+            }
+        }
+    }
+    if matches!(state, State::Word) {
+        kind = SymbolKind::String;
+    }
+    Ok(Symbol { kind, text: symbol })
+}
+
+fn keyword_symbol(
+    format: &[u8],
+    start: usize,
+    mut keyword: Keyword,
+) -> Result<(Symbol, usize), FormatError> {
+    let mut position = start + keyword.spelling().len();
+    let mut text = format[start..position].to_vec();
+    // An E is the exponent of a scientific format if a sign or a digit follows.
+    if keyword == Keyword::EraYear {
+        match format.at(position)? {
+            sign @ (b'+' | b'-') => {
+                text.push(sign);
+                keyword = Keyword::Exponent;
+                position += 1;
+            }
+            b'0' | b'#' => keyword = Keyword::Exponent,
+            _ => {}
+        }
+    }
+
+    let kind = SymbolKind::Keyword(keyword);
+    Ok((Symbol { kind, text }, position))
+}
+
+fn is_split_am_pm(word: &[u8], format: &[u8], after_slash: usize) -> Result<bool, FormatError> {
+    if !matches!(format.at(after_slash)?, b'P' | b'p') {
+        return Ok(false);
+    }
+    Ok(match word {
+        [b'A' | b'a'] => true,
+        [b'A' | b'a', b'M' | b'm'] => matches!(format.at(after_slash + 1)?, b'M' | b'm'),
+        _ => false,
+    })
+}
+
+fn push_literal(format: &mut Text, text: &[u8], format_type: FormatType) {
+    match *text {
+        // Simple escapes lose their backslash where it has no function.
+        [b'\\', escaped @ (b'+' | b'-')] => format.push(escaped),
+        [b'\\', escaped @ (b' ' | b'.' | b'/')] => {
+            let keeps_backslash = match escaped {
+                b'.' => !format_type.has_date() || format_type.has_time(),
+                b'/' => format_type.has_date(),
+                _ => false,
+            } || format_type == FormatType::Fraction;
+            if keeps_backslash {
+                format.extend_from_slice(text);
+            } else {
+                format.push(escaped);
+            }
+        }
+        _ => format.extend_from_slice(text),
+    }
+}
+
+fn time_keyword_part(keyword: Keyword, is_time: bool) -> Option<bool> {
+    match keyword {
+        Keyword::AmPm
+        | Keyword::AP
+        | Keyword::Minute
+        | Keyword::Minute2
+        | Keyword::Hour
+        | Keyword::Hour2
+        | Keyword::Second
+        | Keyword::Second2 => Some(true),
+        _ if !is_time && keyword.is_date() => Some(false),
+        _ => None,
     }
 }

@@ -55,6 +55,7 @@ impl Archive {
         if !self.try_open_entry(name)? {
             return Ok(None);
         }
+
         let mut bytes = Vec::new();
         self.zip.read_to_end(&mut bytes).map_io_error()?;
         self.close_entry()?;

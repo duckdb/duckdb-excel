@@ -1,7 +1,11 @@
 //! `COPY ... TO 'file.xlsx' (FORMAT xlsx, MODE 'append')` and `MODE 'replace'`: a sheet goes into a workbook
 //! that exists, and everything else in the workbook stays as it is.
 
-use std::{io::Write, path::Path};
+use std::{
+    io::Write,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::support::{
     CONTENT_TYPES, StoredEntry, TempDir, Workbook, archive_entries, connect, copy, copy_error,
@@ -103,6 +107,7 @@ fn assert_kept(before: &[StoredEntry], after: &[StoredEntry], changed: &[&str], 
         if changed.contains(&entry.name.as_str()) {
             continue;
         }
+
         let kept: Vec<&StoredEntry> = after
             .iter()
             .filter(|kept| kept.name == entry.name)
@@ -174,6 +179,7 @@ fn sheets_are_added_to_a_workbook_of_this_writer() {
 fn without_a_workbook_append_and_replace_create_one() {
     let connection = connect();
     let directory = TempDir::new("append_new");
+
     for mode in ["append", "replace"] {
         for temporary in ["", ", USE_TMP_FILE false", ", USE_TMP_FILE true"] {
             let path = directory.path("new.xlsx");
@@ -250,16 +256,17 @@ fn a_workbook_changed_in_place_is_there_all_the_time() {
     let path = directory.path("book.xlsx");
     copy(&connection, "SELECT 0 AS round", &path, ", SHEET 'Start'");
 
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = AtomicBool::new(false);
     let (looks, misses) = std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
             let (mut looks, mut misses) = (0u64, 0u64);
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            while !stop.load(Ordering::Relaxed) {
                 looks += 1;
                 misses += u64::from(!Path::new(&path).exists());
             }
             (looks, misses)
         });
+
         for round in 1..=40 {
             let (sheet, mode) = if round % 4 == 0 {
                 ("Start".to_owned(), "replace")
@@ -273,7 +280,7 @@ fn a_workbook_changed_in_place_is_there_all_the_time() {
                 &format!(", SHEET '{sheet}', MODE '{mode}', USE_TMP_FILE false"),
             );
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
         watcher.join().unwrap()
     });
     assert!(looks > 1000, "{looks} looks");
@@ -290,6 +297,7 @@ fn sheet_names_must_fit_the_mode() {
     let path = directory.path("book.xlsx");
     copy(&connection, "SELECT 1 AS x", &path, ", SHEET 'Existing'");
     let original = std::fs::read(&path).unwrap();
+
     for temporary in ["", ", USE_TMP_FILE false", ", USE_TMP_FILE true"] {
         for name in ["Existing", "existing", "EXISTING"] {
             assert_eq!(
@@ -336,6 +344,7 @@ fn a_failed_append_leaves_the_workbook_as_it_was() {
         ", HEADER true, SHEET 'Data'",
     );
     let original = std::fs::read(&path).unwrap();
+
     for temporary in ["", ", USE_TMP_FILE false", ", USE_TMP_FILE true"] {
         for (sheet, mode) in [("More", "append"), ("Data", "replace")] {
             let options = format!(", SHEET '{sheet}', MODE '{mode}'{temporary}");
@@ -619,9 +628,11 @@ fn workbooks_that_lack_what_a_new_sheet_needs() {
     let connection = connect();
     let complete = || Workbook::new().sheet("Data", &row(1, &[number("A1", 1)]));
     let rows = "SELECT 1 AS a";
+
     for part in PATCHED_PARTS {
         let workbook = complete().without(part).write("append_missing.xlsx");
         let path = workbook.path();
+
         for mode in ["append", "replace"] {
             assert_eq!(
                 copy_error(
@@ -687,6 +698,7 @@ fn workbooks_that_lack_what_a_new_sheet_needs() {
         let path = directory.path("book.xlsx");
         std::fs::write(&path, complete().part(part, content).bytes()).unwrap();
         let original = std::fs::read(&path).unwrap();
+
         for temporary in ["", ", USE_TMP_FILE false"] {
             assert_eq!(
                 copy_error(
@@ -740,6 +752,7 @@ fn a_sheet_added_to_a_workbook_that_counts_from_1904_counts_from_1904() {
                 (TIMESTAMP '2024-03-15 12:34:56.789' + INTERVAL (i) DAY)::TIMESTAMP_MS AS ts_ms \
                 FROM range(400) t(i)";
     let written = query(&connection, rows);
+
     for (mode, sheet) in [("append", "New"), ("replace", "Other")] {
         for temporary in ["", ", USE_TMP_FILE false"] {
             let directory = TempDir::new("append_1904");
@@ -799,6 +812,7 @@ fn a_sheet_added_to_a_workbook_that_counts_from_1904_counts_from_1904() {
 fn parts_in_utf16_are_read_but_not_patched() {
     let connection = connect();
     let complete = || Workbook::new().sheet("Data", &row(1, &[number("A1", 1)]));
+
     for (part, message) in [
         (
             "[Content_Types].xml",

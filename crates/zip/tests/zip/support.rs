@@ -251,6 +251,7 @@ impl RawEntry {
             extra.extend_from_slice(&(zip64.len() as u16).to_le_bytes());
             extra.extend_from_slice(&zip64);
         }
+
         let mut out = Vec::new();
         out.extend_from_slice(b"PK\x01\x02");
         out.extend_from_slice(&self.version_made_by.to_le_bytes());
@@ -295,6 +296,7 @@ pub fn end_records(count: u64, len: u64, offset: u64, zip64: bool, comment: &[u8
         out.extend_from_slice(&zip64_end_offset.to_le_bytes());
         out.extend_from_slice(&1u32.to_le_bytes());
     }
+
     let (count, len, offset) = if zip64 {
         (u16::MAX, u32::MAX, u32::MAX)
     } else {
@@ -475,6 +477,7 @@ impl<R: Read + Seek> Read for Watched<R> {
                 "the connection dropped",
             ));
         }
+
         let offset = self.inner.stream_position()?;
         let limit = self.limit.unwrap_or(buffer.len()).min(buffer.len());
         let count = self.inner.read(&mut buffer[..limit])?;

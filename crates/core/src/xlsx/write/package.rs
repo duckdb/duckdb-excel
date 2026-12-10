@@ -210,6 +210,7 @@ pub fn write_workbook_parts<W: Write>(zip: &mut ZipWriter<W>, sheet_name: &str) 
         ("docProps/app.xml", &[APP_PROPERTIES]),
         ("docProps/core.xml", &[CORE_PROPERTIES]),
     ];
+
     for (path, pieces) in parts {
         zip.begin_file(path)?;
         zip.write_all(XML_DECLARATION.as_bytes())?;

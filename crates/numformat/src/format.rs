@@ -109,6 +109,230 @@ pub struct NumberFormat {
     is_text: bool,
 }
 
+impl NumberFormat {
+    /// Parses an Excel number format.
+    pub fn new(format: &str) -> Result<NumberFormat, FormatError> {
+        const UNSCANNED: Section = Section {
+            symbols: Vec::new(),
+            info: ScanInfo::UNSCANNED,
+        };
+        let mut format: Text = format.as_bytes().to_vec();
+        let mut scanner = FormatScanner::new();
+        let mut sections = [UNSCANNED; 3];
+        let mut limits = [0.0; 2];
+        let mut comparison1 = None;
+        let mut comparison2 = None;
+        let mut format_type = FormatType::Defined;
+        let mut has_condition = false;
+        let mut failed = false;
+        let mut cancel = false;
+        let mut position = 0u16;
+        let mut section_text = Text::new();
+        let mut index = 0;
+
+        while index < 4 && !cancel {
+            let mut start = position;
+            let mut symbol;
+            // Bracketed prefixes come first: conditions, colours and the like.
+            loop {
+                symbol = next_bracket_symbol(&mut format, &mut position, &mut section_text)?;
+                match symbol {
+                    BracketSymbol::Condition(comparison) => {
+                        if index == 0 && !has_condition {
+                            has_condition = true;
+                            comparison1 = Some(comparison);
+                        } else if index == 1 && has_condition {
+                            comparison2 = Some(comparison);
+                        } else {
+                            failed = true;
+                            break;
+                        }
+
+                        let count = read_limit_text(&mut format, &mut position, &mut section_text)?;
+                        let limit = if count > 0 {
+                            parse_limit(&section_text)?
+                        } else {
+                            None
+                        };
+                        // Anything but a number is replaced by 0, also in the format code.
+                        if limit.is_none() {
+                            position -= count;
+                            format.erase_at(usize::from(position), usize::from(count))?;
+                            format.insert_byte_at(usize::from(position), b'0')?;
+                            position = position.wrapping_add(1);
+                        }
+                        limits[index] = limit.unwrap_or(0.0);
+                        if format.at(usize::from(position))? != b']' {
+                            failed = true;
+                            break;
+                        }
+                        position = position.wrapping_add(1);
+                        start = position;
+                    }
+                    BracketSymbol::Prefix => {
+                        replace_section(&mut format, start, &mut position, &section_text)?;
+                        format.insert_byte_at(usize::from(position), b']')?;
+                        format.insert_byte_at(usize::from(start), b'[')?;
+                        position = position.wrapping_add(2);
+                        start = position;
+                    }
+                    BracketSymbol::Format | BracketSymbol::Error => break,
+                }
+            }
+
+            if failed || symbol == BracketSymbol::Error {
+                failed = true;
+                cancel = true;
+            } else {
+                // Without conditions the sections are for positive, negative and zero values.
+                if index == 1 && comparison1.is_none() {
+                    comparison1 = Some(Comparison::Greater);
+                } else if index == 2 && comparison2.is_none() {
+                    comparison2 = Some(Comparison::Less);
+                }
+                if !section_text.is_empty() {
+                    let result = scanner.scan(&mut section_text)?;
+                    let count = scanner.result_count();
+                    if result == 0 && count != 0 {
+                        replace_section(&mut format, start, &mut position, &section_text)?;
+                        if usize::from(position) < format.len() {
+                            format.insert_byte_at(usize::from(position), b';')?;
+                            position = position.wrapping_add(1);
+                        }
+
+                        let section = Section::scanned(&mut scanner, count);
+                        if index == 0 {
+                            format_type = section.info.format_type;
+                        } else if index < 3 && section.info.format_type != format_type {
+                            format_type = FormatType::Defined;
+                        }
+                        if let Some(slot) = sections.get_mut(index) {
+                            *slot = section;
+                        }
+                    } else {
+                        failed = true;
+                        cancel = true;
+                    }
+                }
+            }
+            if format.len() == usize::from(position) {
+                if index == 2 && symbol == BracketSymbol::Format {
+                    let before = usize::from(position).checked_sub(1).ok_or(FormatError)?;
+                    format.at(before)?;
+                }
+                cancel = true;
+            }
+            index += 1;
+        }
+
+        // A section left out after a condition formats as General, unless it is explicitly empty.
+        if has_condition && !failed {
+            let general = general_section(&sections, index, &format, comparison2)?;
+            if let Some(general) = general {
+                let mut text = Keyword::General.spelling().to_vec();
+                if scanner.scan(&mut text)? == 0 && scanner.result_count() != 0 {
+                    let count = scanner.result_count();
+                    sections[general] = Section::scanned(&mut scanner, count);
+                }
+            }
+        }
+
+        let [limit1, limit2] = limits;
+        if sections[2].symbols.is_empty()
+            && comparison1 == Some(Comparison::Greater)
+            && comparison2.is_none()
+            && limit1 == 0.0
+            && limit2 == 0.0
+        {
+            comparison1 = Some(Comparison::GreaterEqual);
+        }
+        Ok(NumberFormat {
+            sections,
+            limit1,
+            limit2,
+            comparison1,
+            comparison2,
+            is_text: format_type == FormatType::Text,
+        })
+    }
+
+    /// Formats `value`. Output that is not valid UTF-8, from a cut multi-byte character or a
+    /// negative number in a text format, comes out as U+FFFD.
+    pub fn format(&self, value: f64) -> Result<String, FormatError> {
+        let bytes = self.format_bytes(value)?;
+        Ok(String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    }
+
+    /// Formats `value` like [`NumberFormat::format`] but returns the raw bytes, which need not be
+    /// valid UTF-8.
+    pub fn format_bytes(&self, value: f64) -> Result<Vec<u8>, FormatError> {
+        let mut number = value;
+        if self.is_text {
+            return standard(number);
+        }
+
+        let holds = |comparison: Option<Comparison>, limit| {
+            comparison.is_none_or(|comparison| comparison.holds(number, limit))
+        };
+        let index = if holds(self.comparison1, self.limit1) {
+            0
+        } else if holds(self.comparison2, self.limit2) {
+            1
+        } else {
+            2
+        };
+        // The sign is dropped where the section itself stands for "negative".
+        let section_is_negative = match index {
+            0 => self.first_section_is_negative(),
+            1 => self.second_section_is_negative(),
+            _ => false,
+        };
+        if section_is_negative && number < 0.0 {
+            number = -number;
+        }
+
+        let section = &self.sections[index];
+        let signed = index == 0;
+        match section.info.format_type {
+            _ if section.symbols.is_empty() => Ok(Text::new()),
+            FormatType::Text | FormatType::Defined => Ok(literal_output(section)),
+            FormatType::Date => date_output(section, number),
+            FormatType::Time => time_output(section, number, signed),
+            FormatType::DateTime => date_time_output(section, number),
+            FormatType::Number | FormatType::Percent | FormatType::Currency => {
+                number_output(section, number, signed)
+            }
+            FormatType::Fraction => fraction_output(section, number, signed),
+            FormatType::Scientific => scientific_output(section, number, signed),
+            FormatType::Undefined => Ok(Text::new()),
+        }
+    }
+
+    fn limits_are_zero(&self) -> bool {
+        self.limit1 == 0.0 && self.limit2 == 0.0
+    }
+
+    fn second_section_is_negative(&self) -> bool {
+        use Comparison::{Greater, GreaterEqual, Less};
+        self.limits_are_zero()
+            && matches!(
+                (self.comparison1, self.comparison2),
+                (Some(GreaterEqual), None) | (Some(Greater), Some(Less)) | (None, None)
+            )
+    }
+
+    fn first_section_is_negative(&self) -> bool {
+        use Comparison::{Equal, Greater, GreaterEqual, Less, LessEqual};
+        self.limits_are_zero()
+            && matches!(
+                (self.comparison1, self.comparison2),
+                (Some(Less), None | Some(Greater | Equal | GreaterEqual))
+                    | (Some(LessEqual), None | Some(Greater))
+            )
+    }
+}
+
 fn is_escaped(format: &[u8], before: u16) -> Result<bool, FormatError> {
     let mut escaped = false;
     let mut position = usize::from(before);
@@ -339,230 +563,11 @@ fn last_byte(format: &[u8]) -> Result<u8, FormatError> {
     format.last().copied().ok_or(FormatError)
 }
 
-impl NumberFormat {
-    /// Parses an Excel number format.
-    pub fn new(format: &str) -> Result<NumberFormat, FormatError> {
-        const UNSCANNED: Section = Section {
-            symbols: Vec::new(),
-            info: ScanInfo::UNSCANNED,
-        };
-        let mut format: Text = format.as_bytes().to_vec();
-        let mut scanner = FormatScanner::new();
-        let mut sections = [UNSCANNED; 3];
-        let mut limits = [0.0; 2];
-        let mut comparison1 = None;
-        let mut comparison2 = None;
-        let mut format_type = FormatType::Defined;
-        let mut has_condition = false;
-        let mut failed = false;
-        let mut cancel = false;
-        let mut position = 0u16;
-        let mut section_text = Text::new();
-        let mut index = 0;
-
-        while index < 4 && !cancel {
-            let mut start = position;
-            let mut symbol;
-            // Bracketed prefixes come first: conditions, colours and the like.
-            loop {
-                symbol = next_bracket_symbol(&mut format, &mut position, &mut section_text)?;
-                match symbol {
-                    BracketSymbol::Condition(comparison) => {
-                        if index == 0 && !has_condition {
-                            has_condition = true;
-                            comparison1 = Some(comparison);
-                        } else if index == 1 && has_condition {
-                            comparison2 = Some(comparison);
-                        } else {
-                            failed = true;
-                            break;
-                        }
-                        let count = read_limit_text(&mut format, &mut position, &mut section_text)?;
-                        let limit = if count > 0 {
-                            parse_limit(&section_text)?
-                        } else {
-                            None
-                        };
-                        // Anything but a number is replaced by 0, also in the format code.
-                        if limit.is_none() {
-                            position -= count;
-                            format.erase_at(usize::from(position), usize::from(count))?;
-                            format.insert_byte_at(usize::from(position), b'0')?;
-                            position = position.wrapping_add(1);
-                        }
-                        limits[index] = limit.unwrap_or(0.0);
-                        if format.at(usize::from(position))? != b']' {
-                            failed = true;
-                            break;
-                        }
-                        position = position.wrapping_add(1);
-                        start = position;
-                    }
-                    BracketSymbol::Prefix => {
-                        replace_section(&mut format, start, &mut position, &section_text)?;
-                        format.insert_byte_at(usize::from(position), b']')?;
-                        format.insert_byte_at(usize::from(start), b'[')?;
-                        position = position.wrapping_add(2);
-                        start = position;
-                    }
-                    BracketSymbol::Format | BracketSymbol::Error => break,
-                }
-            }
-
-            if failed || symbol == BracketSymbol::Error {
-                failed = true;
-                cancel = true;
-            } else {
-                // Without conditions the sections are for positive, negative and zero values.
-                if index == 1 && comparison1.is_none() {
-                    comparison1 = Some(Comparison::Greater);
-                } else if index == 2 && comparison2.is_none() {
-                    comparison2 = Some(Comparison::Less);
-                }
-                if !section_text.is_empty() {
-                    let result = scanner.scan(&mut section_text)?;
-                    let count = scanner.result_count();
-                    if result == 0 && count != 0 {
-                        replace_section(&mut format, start, &mut position, &section_text)?;
-                        if usize::from(position) < format.len() {
-                            format.insert_byte_at(usize::from(position), b';')?;
-                            position = position.wrapping_add(1);
-                        }
-                        let section = Section::scanned(&mut scanner, count);
-                        if index == 0 {
-                            format_type = section.info.format_type;
-                        } else if index < 3 && section.info.format_type != format_type {
-                            format_type = FormatType::Defined;
-                        }
-                        if let Some(slot) = sections.get_mut(index) {
-                            *slot = section;
-                        }
-                    } else {
-                        failed = true;
-                        cancel = true;
-                    }
-                }
-            }
-            if format.len() == usize::from(position) {
-                if index == 2 && symbol == BracketSymbol::Format {
-                    let before = usize::from(position).checked_sub(1).ok_or(FormatError)?;
-                    format.at(before)?;
-                }
-                cancel = true;
-            }
-            index += 1;
-        }
-
-        // A section left out after a condition formats as General, unless it is explicitly empty.
-        if has_condition && !failed {
-            let general = general_section(&sections, index, &format, comparison2)?;
-            if let Some(general) = general {
-                let mut text = Keyword::General.spelling().to_vec();
-                if scanner.scan(&mut text)? == 0 && scanner.result_count() != 0 {
-                    let count = scanner.result_count();
-                    sections[general] = Section::scanned(&mut scanner, count);
-                }
-            }
-        }
-
-        let [limit1, limit2] = limits;
-        if sections[2].symbols.is_empty()
-            && comparison1 == Some(Comparison::Greater)
-            && comparison2.is_none()
-            && limit1 == 0.0
-            && limit2 == 0.0
-        {
-            comparison1 = Some(Comparison::GreaterEqual);
-        }
-        Ok(NumberFormat {
-            sections,
-            limit1,
-            limit2,
-            comparison1,
-            comparison2,
-            is_text: format_type == FormatType::Text,
-        })
-    }
-
-    /// Formats `value`. Output that is not valid UTF-8, from a cut multi-byte character or a
-    /// negative number in a text format, comes out as U+FFFD.
-    pub fn format(&self, value: f64) -> Result<String, FormatError> {
-        let bytes = self.format_bytes(value)?;
-        Ok(String::from_utf8(bytes)
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
-    }
-
-    /// Formats `value` like [`NumberFormat::format`] but returns the raw bytes, which need not be
-    /// valid UTF-8.
-    pub fn format_bytes(&self, value: f64) -> Result<Vec<u8>, FormatError> {
-        let mut number = value;
-        if self.is_text {
-            return standard(number);
-        }
-        let holds = |comparison: Option<Comparison>, limit| {
-            comparison.is_none_or(|comparison| comparison.holds(number, limit))
-        };
-        let index = if holds(self.comparison1, self.limit1) {
-            0
-        } else if holds(self.comparison2, self.limit2) {
-            1
-        } else {
-            2
-        };
-        // The sign is dropped where the section itself stands for "negative".
-        let section_is_negative = match index {
-            0 => self.first_section_is_negative(),
-            1 => self.second_section_is_negative(),
-            _ => false,
-        };
-        if section_is_negative && number < 0.0 {
-            number = -number;
-        }
-        let section = &self.sections[index];
-        let signed = index == 0;
-        match section.info.format_type {
-            _ if section.symbols.is_empty() => Ok(Text::new()),
-            FormatType::Text | FormatType::Defined => Ok(literal_output(section)),
-            FormatType::Date => date_output(section, number),
-            FormatType::Time => time_output(section, number, signed),
-            FormatType::DateTime => date_time_output(section, number),
-            FormatType::Number | FormatType::Percent | FormatType::Currency => {
-                number_output(section, number, signed)
-            }
-            FormatType::Fraction => fraction_output(section, number, signed),
-            FormatType::Scientific => scientific_output(section, number, signed),
-            FormatType::Undefined => Ok(Text::new()),
-        }
-    }
-
-    fn limits_are_zero(&self) -> bool {
-        self.limit1 == 0.0 && self.limit2 == 0.0
-    }
-
-    fn second_section_is_negative(&self) -> bool {
-        use Comparison::{Greater, GreaterEqual, Less};
-        self.limits_are_zero()
-            && matches!(
-                (self.comparison1, self.comparison2),
-                (Some(GreaterEqual), None) | (Some(Greater), Some(Less)) | (None, None)
-            )
-    }
-
-    fn first_section_is_negative(&self) -> bool {
-        use Comparison::{Equal, Greater, GreaterEqual, Less, LessEqual};
-        self.limits_are_zero()
-            && matches!(
-                (self.comparison1, self.comparison2),
-                (Some(Less), None | Some(Greater | Equal | GreaterEqual))
-                    | (Some(LessEqual), None | Some(Greater))
-            )
-    }
-}
-
 fn standard(number: f64) -> Result<Text, FormatError> {
     if number.abs() > 1.0e15 {
         return Ok(double_to_string(number, Notation::Exponential, 2, false));
     }
+
     let text = double_to_string(number, Notation::Fixed, 2, true);
     // Only a negative number can come out empty.
     if text.is_empty() {
@@ -811,6 +816,7 @@ fn time_output(section: &Section, number: f64, signed: bool) -> Result<Text, For
             number = 1.0 - number;
         }
     }
+
     let time = round_half_up_corrected(number * 86400.0, i32::from(info.count_post));
     if time == 0.0 {
         negative = false;
@@ -818,6 +824,7 @@ fn time_output(section: &Section, number: f64, signed: bool) -> Result<Text, For
     if time.floor() > MAX_U32 {
         return Ok(locale::ERROR_STRING.to_vec());
     }
+
     let mut clock = Clock::new(time, info);
     let mut output = Text::new();
     for symbol in &section.symbols {
@@ -847,6 +854,7 @@ fn date_time_output(section: &Section, number: f64) -> Result<Text, FormatError>
         time -= 86400.0;
         number = (number + 0.5).floor() + time;
     }
+
     let date = CalendarDate::from_epoch_days(number);
     let mut clock = Clock::new(time, info);
     let mut output = Text::new();
@@ -1019,6 +1027,7 @@ fn number_fill(
         if kind == stop {
             break;
         }
+
         let symbol = section.text(index);
         match kind {
             SymbolKind::Star => {}
@@ -1089,6 +1098,7 @@ fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, F
             if kind == SymbolKind::DecimalSeparator {
                 break;
             }
+
             let symbol = section.text(index);
             let at = usize::from(position);
             match kind {
@@ -1187,6 +1197,7 @@ fn fixed_digits(number: f64, count_post: u16) -> (Text, bool) {
         digits = double_to_string(number, Notation::Fixed, 0, false);
         digits.erase_leading(b'0');
     }
+
     let mut is_integer = false;
     if let Some(point) = digits.iter().position(|&byte| byte == b'.') {
         is_integer = digits[point + 1..].iter().all(|&byte| byte == b'0');
@@ -1199,6 +1210,7 @@ fn gcd(mut x: u64, mut y: u64) -> u64 {
     if y == 0 {
         return x;
     }
+
     let mut remainder = x % y;
     while remainder != 0 {
         x = y;
@@ -1212,6 +1224,7 @@ fn approximate_gcd(mut x: u64, mut y: u64) -> u64 {
     if y == 0 {
         return x;
     }
+
     let mut remainder = x % y;
     while remainder as f64 / y as f64 > 1.0e-2 {
         x = y;
@@ -1284,6 +1297,7 @@ fn farey_neighbours(number: f64, basis: u64) -> Result<(Ratio, Ratio), FormatErr
                     break;
                 }
             }
+
             let divisor = gcd(y1, x1);
             x2 = divide(x1, divisor)?;
             y2 = divide(y1, divisor)?;
@@ -1303,6 +1317,7 @@ fn farey_fraction(mut number: f64, basis: u64) -> Result<Fraction, FormatError> 
     if number.is_nan() {
         return Err(FormatError);
     }
+
     let upper_half = number > 0.5;
     if upper_half {
         number -= (number - 0.5) * 2.0;
@@ -1327,6 +1342,7 @@ fn farey_fraction(mut number: f64, basis: u64) -> Result<Fraction, FormatError> 
         low = up;
         up = ratio(x1, y1);
     }
+
     let (mut numerator, denominator) = if number - low < up - number {
         (x0, y0)
     } else {
@@ -1384,6 +1400,7 @@ fn fraction_of(number: f64, info: &ScanInfo) -> Result<Fraction, FormatError> {
     if info.exp_val != 0 {
         return Ok(fixed_denominator_fraction(number, u64::from(info.exp_val)));
     }
+
     let basis = pow(10.0, f64::from(info.count_exp))
         .floor()
         .x86_u64()
@@ -1391,6 +1408,7 @@ fn fraction_of(number: f64, info: &ScanInfo) -> Result<Fraction, FormatError> {
     if info.count_exp <= 3 {
         return farey_fraction(number, basis);
     }
+
     let (numerator, denominator) = decimal_fraction(number, basis, info.count_exp)?;
     Ok(Fraction {
         numerator,
@@ -1406,6 +1424,7 @@ fn fixed_denominator_fraction(number: f64, denominator: u64) -> Fraction {
     if scaled - numerator as f64 >= 0.5 {
         numerator = numerator.wrapping_add(1);
     }
+
     let rounds_to_one = numerator == denominator;
     Fraction {
         numerator: if rounds_to_one { 0 } else { numerator },
@@ -1506,6 +1525,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
     if info.count_exp == 0 {
         return Ok(Text::new());
     }
+
     let fraction = fraction_of(number, info)?;
     // Above one half the Farey search reflects the number, and the fills go on with the reflection.
     number = fraction.approximated;
@@ -1525,6 +1545,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
     } else if !(whole == 0.0 && numerator != 0) {
         integer = whole_text(whole);
     }
+
     let mut texts = FractionTexts {
         integer,
         numerator: Text::new(),

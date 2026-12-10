@@ -155,6 +155,7 @@ fn similarity_score(left: &[u8], right: &[u8]) -> usize {
     if right.is_empty() {
         return left.len();
     }
+
     let mut previous: Vec<usize> = (0..=left.len()).collect();
     let mut current = vec![0; left.len() + 1];
     for (row, right_byte) in right.iter().enumerate() {

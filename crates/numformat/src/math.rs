@@ -93,6 +93,7 @@ pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
     if value == 0.0 {
         return value;
     }
+
     let mut value = value;
     let mut factor = 0.0;
     if decimals != 0 {
@@ -102,6 +103,7 @@ pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
         factor = pow10(decimals);
         value *= factor;
     }
+
     let exponent = if value > 0.0 {
         decimal_exponent(value)
     } else {
@@ -123,6 +125,7 @@ pub(crate) fn integer_digits(value: f64) -> i64 {
     if !(1e-7..=1e7).contains(&value) {
         return value.log10().floor().x86_i64().wrapping_add(1);
     }
+
     let mut value = value;
     let mut digits = 1;
     while value < 1.0 {
@@ -158,6 +161,7 @@ pub(crate) fn double_to_string(
     if value.is_infinite() {
         return b"INF".to_vec();
     }
+
     let fixed = notation == Notation::Fixed;
     let mut value = value;
     let mut exponent = 0;
@@ -191,6 +195,7 @@ pub(crate) fn double_to_string(
                 buffer.push(POINT);
                 has_point = true;
             }
+
             let leading_zeros = if digits <= 0 { decimals } else { -exponent - 1 };
             buffer.extend(std::iter::repeat_n(ZERO, leading_zeros.max(0) as usize));
             point_position = 0;

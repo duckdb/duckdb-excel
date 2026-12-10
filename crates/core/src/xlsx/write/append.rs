@@ -105,6 +105,7 @@ impl AppendPlan {
                     "Sheet '{sheet_name}' already exists in '{workbook_path}' (use REPLACE to overwrite)"
                 )));
             }
+
             let file = free_sheet_file(&relations);
             let patched = parts.with_new_sheet(&file, sheet_name, &sheets, &relations)?;
             (file, None, patched)

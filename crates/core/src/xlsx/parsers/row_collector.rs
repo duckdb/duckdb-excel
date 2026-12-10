@@ -156,6 +156,7 @@ impl RowCollector {
             .saturating_sub(1)
             .saturating_sub(self.last_row);
         let room = self.batch_rows.saturating_sub(self.batch.len());
+
         for _ in 0..remaining.min(room as u64) {
             self.last_row += 1;
             self.batch.push_null_row(self.last_row);

@@ -195,6 +195,7 @@ fn something_that_is_not_an_archive_is_an_io_error() {
     let connection = connect();
     let file_system = FileSystem::new(&connection).unwrap();
     let file = TempFile::new("not_a_zip.xlsx");
+
     for content in [&b""[..], b"just text", &[0u8; 5000]] {
         std::fs::write(file.path(), content).unwrap();
         let error = Archive::open(&file_system, file.path()).unwrap_err();

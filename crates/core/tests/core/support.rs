@@ -208,6 +208,7 @@ impl TempDir {
     /// what a failed statement held on another thread, after the statement has returned.
     pub fn file_names_after_failure(&self, expected: &[&str]) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
+
         loop {
             let names = self.file_names();
             if names == expected || Instant::now() >= deadline {
@@ -394,6 +395,7 @@ impl Workbook {
                 r#"<Relationship Id="rId{id}" Type="{RELATIONSHIP_TYPES}/worksheet" Target="worksheets/sheet{id}.xml"/>"#
             ));
         }
+
         let properties = &self.workbook_properties;
         let workbook = format!(
             r#"<workbook xmlns="{MAIN_NAMESPACE}" xmlns:r="{RELATIONSHIP_TYPES}">{properties}<sheets>{sheets}</sheets></workbook>"#

@@ -35,6 +35,7 @@ fn copies_an_archive_of_this_writer() {
     assert_eq!(read_archive(&copy).unwrap(), read_archive(&source).unwrap());
 
     let (source_records, copy_records) = (central_directory(&source), central_directory(&copy));
+
     for (from, to) in source_records.iter().zip(&copy_records) {
         assert_eq!(to.flags, from.flags & !FLAG_DATA_DESCRIPTOR);
         assert_eq!(
@@ -343,6 +344,7 @@ fn refuses_to_grow_beyond_4_gib() {
         file.append(entry.local_header());
         file.append_zeros(piece_len);
     }
+
     let (directory_len, directory_offset) = (directory.len() as u64, file.len());
     file.append(directory);
     file.append(end_records(3, directory_len, directory_offset, true, b""));

@@ -152,6 +152,7 @@ fn file_that_returns_short_reads() {
     let content = rows(300_000);
     let noisy = noise(70_000, 11);
     let archive = write_archive(&[("sheet.xml", &content), ("noise.bin", &noisy)]);
+
     for limit in [1, 13, 4096] {
         let mut reader = ZipReader::new(Watched::trickling(Cursor::new(&archive), limit)).unwrap();
         assert!(read_entry(&mut reader, 0, 10_000).unwrap() == content);
@@ -240,6 +241,7 @@ fn output_is_reproducible_and_laid_out_for_streaming() {
             (METHOD_DEFLATED, 0)
         );
     }
+
     let file = &records[1];
     assert_eq!(
         (file.crc32, file.uncompressed_size),
@@ -347,6 +349,7 @@ fn entries_are_fetched_in_few_reads_that_stay_inside_them() {
         ("sheet.bin", &sheet),
         ("last.xml", b"<last/>"),
     ]);
+
     for (index, record) in central_directory(&archive).iter().enumerate() {
         let (file, log) = Watched::new(Cursor::new(&archive));
         let mut reader = ZipReader::new(file).unwrap();

@@ -101,6 +101,7 @@ impl End {
         if fields.u32()? != ZIP64_END_SIGNATURE {
             return None;
         }
+
         let _record_len = fields.u64()?;
         let _version_made_by = fields.u16()?;
         let _version_needed = fields.u16()?;
@@ -138,6 +139,7 @@ pub(crate) fn read_directory<R: Read + Seek>(inner: &mut R) -> io::Result<Direct
     if end.disk != 0 || end.directory_disk != 0 || end.entries_on_disk != end.entry_count {
         return Err(unsupported("multi-disk ZIP archives are not supported"));
     }
+
     let (entries, records) = window.read_entries(&end)?;
     Ok(Directory {
         file_len,
@@ -182,6 +184,7 @@ impl<R: Read + Seek> Window<'_, R> {
         if let Some(end) = self.read_zip64_end(at)? {
             return Ok(end);
         }
+
         let record = tail.bytes.get(at..).unwrap_or_default();
         End::parse(record, tail.start + at as u64).ok_or_else(missing)
     }
@@ -195,6 +198,7 @@ impl<R: Read + Seek> Window<'_, R> {
         if locator.u32() != Some(ZIP64_LOCATOR_SIGNATURE) {
             return Ok(None);
         }
+
         let (Some(_disk), Some(position)) = (locator.u32(), locator.u64()) else {
             return Ok(None);
         };

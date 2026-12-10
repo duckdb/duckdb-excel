@@ -29,6 +29,7 @@ pub fn normalize_column_name(name: &str) -> String {
             _ => {}
         }
     }
+
     let mut cleaned = String::with_capacity(ascii.len() + 1);
     for word in ascii.split(' ').filter(|word| !word.is_empty()) {
         if !cleaned.is_empty() {

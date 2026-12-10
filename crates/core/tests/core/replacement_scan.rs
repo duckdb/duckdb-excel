@@ -1,6 +1,6 @@
 //! `SELECT * FROM 'file.xlsx'`.
 
-use crate::support::{connect, describe, fixture, query, query_error};
+use crate::support::{connect, describe, execute, fixture, query, query_error};
 
 #[test]
 fn a_path_that_ends_in_xlsx_is_read() {
@@ -22,6 +22,7 @@ fn a_path_that_ends_in_xlsx_is_read() {
 #[test]
 fn the_extension_matches_in_any_letter_case() {
     let connection = connect();
+
     for name in ["missing.XLSX", "missing.XlSx", "dir/missing.xlsx"] {
         let error = query_error(&connection, &format!("FROM '{name}'"));
         assert_eq!(
@@ -34,6 +35,7 @@ fn the_extension_matches_in_any_letter_case() {
 #[test]
 fn qualified_names_are_joined_with_dots() {
     let connection = connect();
+
     for (sql, path) in [
         ("FROM missing.xlsx", "missing.xlsx"),
         ("FROM a.b.xlsx", "a.b.xlsx"),
@@ -53,6 +55,7 @@ fn qualified_names_are_joined_with_dots() {
 #[test]
 fn other_names_are_left_alone() {
     let connection = connect();
+
     for sql in [
         "FROM xlsx",
         "FROM \"file.xlsx.bak\"",
@@ -70,7 +73,7 @@ fn other_names_are_left_alone() {
 #[test]
 fn tables_win_over_files() {
     let connection = connect();
-    crate::support::execute(
+    execute(
         &connection,
         "CREATE TABLE \"data.xlsx\" AS SELECT 42 AS answer",
     );

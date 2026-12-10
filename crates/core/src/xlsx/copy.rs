@@ -147,6 +147,7 @@ impl CopyFromFunctionCallbacks for XlsxCopy {
                 xlsx_schema.join(", "),
             )));
         }
+
         let types = expected
             .into_iter()
             .map(|(_, logical_type)| logical_type)

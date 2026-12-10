@@ -2,9 +2,9 @@
 
 use crate::support::{
     CONTENT_TYPES, TempFile, Workbook, archive_bytes_entries, connect, inline, number,
-    numbered_rows, query, query_error, row, shared, try_query,
+    numbered_rows, query, query_error, row, shared, styled, try_query,
 };
-use duckdb_neo::error::DuckDBError;
+use duckdb_neo::{connection::Connection, error::DuckDBError};
 
 fn simple() -> Workbook {
     Workbook::new()
@@ -40,11 +40,13 @@ fn the_simple_workbook_reads() {
 fn files_that_are_not_workbooks() {
     let connection = connect();
     let file = TempFile::new("not_a_workbook.xlsx");
+
     for content in [&b""[..], b"id,name\n1,a\n", &[0xFFu8; 3000]] {
         std::fs::write(file.path(), content).unwrap();
         let error = query_error(&connection, &format!("FROM read_xlsx('{}')", file.path()));
         assert!(error.starts_with("IO Error: "), "{error}");
     }
+
     let directory = std::env::temp_dir();
     let error = query_error(
         &connection,
@@ -97,6 +99,7 @@ fn missing_parts() {
 #[test]
 fn parts_without_what_they_must_have() {
     let relationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
     for (part, content, error) in [
         (
             "[Content_Types].xml",
@@ -210,6 +213,7 @@ fn malformed_xml_is_an_io_error() {
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?><worksheet/>".to_owned(),
         ),
     ];
+
     for (part, content) in cases {
         let error = read_error(&simple().part(part, &content), "malformed.xml.xlsx");
         assert!(
@@ -217,6 +221,7 @@ fn malformed_xml_is_an_io_error() {
             "{part} {content}: {error}"
         );
     }
+
     let error = read_error(
         &simple().part(
             "xl/worksheets/sheet1.xml",
@@ -378,11 +383,7 @@ impl Random {
     }
 }
 
-fn never_internal(
-    connection: &duckdb_neo::connection::Connection,
-    path: &str,
-    what: &str,
-) -> usize {
+fn never_internal(connection: &Connection, path: &str, what: &str) -> usize {
     let mut readable_ways = 0;
     for arguments in [
         "",
@@ -416,18 +417,14 @@ fn corrupted_parts_never_panic() {
         ),
         row(
             2,
-            &[
-                number("A2", 1),
-                shared("B2", 1),
-                crate::support::styled("C2", 44197.5, 3),
-            ],
+            &[number("A2", 1), shared("B2", 1), styled("C2", 44197.5, 3)],
         ),
         row(
             4,
             &[
                 number("A4", 2),
                 inline("B4", "a &amp; b"),
-                crate::support::styled("C4", 1, 1),
+                styled("C4", 1, 1),
             ],
         ),
     ]
@@ -500,6 +497,7 @@ fn truncated_and_garbled_archives_never_panic() {
     let mut random = Random(0xD1B5_4A32_D192_ED03);
     let file = TempFile::new("mutated_archive.xlsx");
     let pristine = simple().bytes();
+
     for round in 0..300 {
         let mut bytes = pristine.clone();
         match round % 3 {

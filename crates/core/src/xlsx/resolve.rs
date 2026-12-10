@@ -127,10 +127,12 @@ fn find_sheet(archive: &mut Archive, file_path: &str, sheet: &str) -> Result<(St
     if !archive.parse_entry(CONTENT_TYPES_PATH, &mut ContentTypesParser::default())? {
         return Err(binder("No [Content_Types].xml found in xlsx file"));
     }
+
     let mut workbook = WorkbookParser::default();
     if !archive.parse_entry(WORKBOOK_PATH, &mut workbook)? {
         return Err(binder("No xl/workbook.xml found in xlsx file"));
     }
+
     let mut relationships = RelationshipsParser::default();
     if !archive.parse_entry(WORKBOOK_RELATIONS_PATH, &mut relationships)? {
         return Err(binder("No xl/_rels/workbook.xml.rels found in xlsx file"));
@@ -249,6 +251,7 @@ fn sniff_header(
     if !archive.parse_entry_with_limit(sheet_path, Some(MAX_EVENT_LEN), &mut parser)? {
         return Err(sheet_not_found(sheet_path));
     }
+
     let HeaderSniffer {
         mut header_cells,
         mut column_cells,
@@ -329,6 +332,7 @@ fn resolve_shared_strings(archive: &mut Archive, header_cells: &mut [SniffedCell
     if shared.is_empty() {
         return Ok(());
     }
+
     let wanted = shared
         .iter()
         .filter_map(|(_, index)| usize::try_from(*index).ok())
@@ -337,7 +341,9 @@ fn resolve_shared_strings(archive: &mut Archive, header_cells: &mut [SniffedCell
     if !archive.parse_entry(SHARED_STRINGS_PATH, &mut parser)? {
         return Err(binder("No shared strings found in xlsx file"));
     }
+
     let found = parser.sink.found;
+
     for (position, index) in shared {
         let string = usize::try_from(index)
             .ok()

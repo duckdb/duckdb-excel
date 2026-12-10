@@ -36,11 +36,13 @@ fn format_numbers(
     mut output: Vector<'_, String>,
 ) -> Result<()> {
     let [mut numbers, mut formats] = vectors.get_vector_array_mut([0, 1])?;
+
     for vector in [&mut numbers, &mut formats] {
         if vector.storage_kind() == StorageKind::Other {
             vector.flatten()?;
         }
     }
+
     let numbers = numbers.cast::<f64>()?;
     // Read as bytes: their UTF-8 is checked once for each format parsed rather than on every row.
     let formats = formats.cast::<Varchar>()?;

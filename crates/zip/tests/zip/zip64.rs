@@ -139,6 +139,7 @@ fn zip64_entry_count_that_disagrees_with_the_directory() {
         let end = end_records(count, directory.len() as u64, offset, true, b"");
         [&archive[..], &end].concat()
     };
+
     for understated in [0, 1] {
         let files = read_archive(&with_count(understated)).unwrap();
         assert_eq!(files, [("a.txt".to_string(), b"abc".to_vec())]);

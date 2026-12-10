@@ -12,7 +12,8 @@ use std::{
 
 use duckdb_neo::{
     DuckDBType, Error, Result, column_data_collection::ColumnDataCollection, connection::Context,
-    copy_function::CopyToBindInfo, file::FileSystem, logical_type::LogicalTypeID, value::Value,
+    copy_function::CopyToBindInfo, file::FileSystem, logical_type::LogicalTypeID, types::FromValue,
+    value::Value,
 };
 use excel_zip::ZipWriter;
 
@@ -155,10 +156,7 @@ fn given_options<const N: usize>(
     Ok(values)
 }
 
-fn cast_option<T: DuckDBType + duckdb_neo::types::FromValue>(
-    context: &Context,
-    value: &Value,
-) -> Result<Option<T>> {
+fn cast_option<T: DuckDBType + FromValue>(context: &Context, value: &Value) -> Result<Option<T>> {
     if value.logical_type()?.id()? == LogicalTypeID::Tuple {
         return Ok(None);
     }
@@ -185,6 +183,7 @@ fn row_limit_option(context: &Context, value: &Value) -> Result<u64> {
     if value.logical_type()?.id()? == LogicalTypeID::Boolean {
         return Err(not_an_integer());
     }
+
     let limit: i32 = cast_option(context, value)?.ok_or_else(not_an_integer)?;
     Ok(i64::from(limit) as u64)
 }
@@ -277,6 +276,7 @@ impl SiblingFile {
         if files.move_item(&self.path, &self.target).is_ok() {
             return Ok(());
         }
+
         let mut target_removed = false;
         let made_room = retry(files, || {
             // Without the new workbook there is nothing to make room for.
@@ -382,6 +382,7 @@ impl Export {
         if file_system.exists(write_path).map_err(reraise)? {
             file_system.remove(write_path).map_err(reraise)?;
         }
+
         let mut zip = ZipWriter::new(FileWriter::create(file_system, write_path)?);
         let sheet = append
             .copy_kept_entries(&mut existing, &mut zip)
@@ -441,6 +442,7 @@ impl Export {
             }
             return Ok(());
         }
+
         let converter = match &mut self.converter {
             Some(converter) => converter,
             None => {

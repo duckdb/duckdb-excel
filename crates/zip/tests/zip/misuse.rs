@@ -113,6 +113,7 @@ fn writer_refuses_a_file_beyond_4_gib() {
     let mut writer = ZipWriter::new(io::sink());
     writer.begin_file("huge.bin").unwrap();
     let zeros = vec![0; 1 << 20];
+
     for _ in 0..4095 {
         writer.write_all(&zeros).unwrap();
     }

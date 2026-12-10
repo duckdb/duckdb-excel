@@ -27,6 +27,7 @@ fn options_can_be_given_in_any_order_and_spelling() {
     let book = two_sheets().write("options.xlsx");
     let path = book.path();
     let expected = ["1.0|one", "2.0|two"];
+
     for arguments in [
         String::new(),
         ", header = true".to_owned(),
@@ -51,6 +52,7 @@ fn options_are_cast_like_explicit_casts() {
     let connection = connect();
     let book = two_sheets().write("option_casts.xlsx");
     let path = book.path();
+
     for arguments in [
         "header = 0",
         "header = 'false'",
@@ -90,6 +92,7 @@ fn options_are_cast_like_explicit_casts() {
 fn options_that_do_not_cast_are_rejected() {
     let connection = connect();
     let path = fixture("basic.xlsx");
+
     for (arguments, message) in [
         (
             "header = 'abc'",
@@ -160,6 +163,7 @@ fn a_null_option_is_an_option_not_given() {
     let book = two_sheets().write("null_options.xlsx");
     let path = book.path();
     let expected = ["1.0|one", "2.0|two"];
+
     for arguments in [
         "header = NULL",
         "sheet = NULL, range = NULL",
@@ -288,6 +292,7 @@ fn the_relationship_id_of_a_sheet_is_the_id_in_the_relationships_namespace() {
             ),
         )
     };
+
     for namespace in [transitional, strict] {
         let on_the_root = format!(
             "<x:workbook xmlns:x=\"main\" xmlns:rel=\"{namespace}\"><x:sheets>\
@@ -353,11 +358,13 @@ fn the_last_of_repeated_sheets_and_relationships_counts() {
     for value in 1..=4 {
         book = book.sheet(&format!("S{value}"), &row(1, &[number("A1", value)]));
     }
+
     let book = book
         .part("xl/workbook.xml", workbook_xml(sheets))
         .part("xl/_rels/workbook.xml.rels", relations_xml(&relations))
         .write("repeated_sheets.xlsx");
     let path = book.path();
+
     for (sheet, value) in [
         ("Dup", "3.0"),
         ("Other", "4.0"),
@@ -413,6 +420,7 @@ fn a_sheet_is_found_among_very_many() {
         .part("xl/_rels/workbook.xml.rels", relations_xml(&relations))
         .write("many_sheets.xlsx");
     let path = book.path();
+
     for (sheet, value) in [
         ("Sheet 1", "1.0"),
         ("Sheet 29999", "2.0"),
@@ -548,6 +556,7 @@ fn ranges() {
 fn invalid_ranges() {
     let connection = connect();
     let path = fixture("google_sheets.xlsx");
+
     for range in [
         "A1:ZZZZZZZZ5",
         "Z1:A5",

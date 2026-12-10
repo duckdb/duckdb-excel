@@ -53,37 +53,12 @@ pub(crate) fn parse_limit(text: &[u8]) -> Result<Option<f64>, FormatError> {
     if text.is_empty() || text.len() > MAX_INPUT_LENGTH {
         return Ok(None);
     }
+
     let mut scan = InputScan::new();
     if !scan.recognise(&text.to_ascii_uppercase())? {
         return Ok(None);
     }
     scan.number()
-}
-
-/// The state of one recognition.
-///
-/// `numbers` holds the indices into `strings` of the digit runs, `grouped_number` the index of a
-/// digit run that absorbed following `,ddd` groups (0 if none). `month` is negative for an
-/// abbreviated name, `time_position` the one-based index of the first string with a time
-/// separator, and `open_parenthesis` is set while a `(` waits for its `)`. `next_string` and
-/// `next_number` are the string and the digit run the recognition has reached.
-struct InputScan {
-    strings: Vec<Text>,
-    is_number: [bool; MAX_STRINGS],
-    numbers: Vec<usize>,
-    grouped_number: usize,
-    sign: i32,
-    month: i32,
-    month_position: MonthPosition,
-    time_position: usize,
-    decimal_position: DecimalPosition,
-    open_parenthesis: bool,
-    exponent_sign: i32,
-    thousand_count: usize,
-    scanned_type: InputType,
-    may_be_iso8601: Option<bool>,
-    next_string: usize,
-    next_number: usize,
 }
 
 fn contains_at(text: &[u8], position: usize, what: &[u8]) -> bool {
@@ -166,6 +141,7 @@ impl<'a> Cursor<'a> {
 
     fn skip_name(&mut self, names: &[locale::Name]) -> i32 {
         let rest = self.text.get(self.position..).unwrap_or_default();
+
         for (index, name) in names.iter().enumerate() {
             let number = index as i32 + 1;
             for (candidate, result) in [(name.full, number), (name.abbreviation, -number)] {
@@ -289,6 +265,7 @@ fn multiply_decimal(digits: &[u8], factor: u64) -> Text {
             product.push(byte);
             continue;
         }
+
         let value = u128::from(byte.wrapping_sub(b'0')) * u128::from(factor) + carry;
         product.push(b'0' + (value % 10) as u8);
         carry = value / 10;
@@ -299,6 +276,32 @@ fn multiply_decimal(digits: &[u8], factor: u64) -> Text {
     }
     product.reverse();
     product
+}
+
+/// The state of one recognition.
+///
+/// `numbers` holds the indices into `strings` of the digit runs, `grouped_number` the index of a
+/// digit run that absorbed following `,ddd` groups (0 if none). `month` is negative for an
+/// abbreviated name, `time_position` the one-based index of the first string with a time
+/// separator, and `open_parenthesis` is set while a `(` waits for its `)`. `next_string` and
+/// `next_number` are the string and the digit run the recognition has reached.
+struct InputScan {
+    strings: Vec<Text>,
+    is_number: [bool; MAX_STRINGS],
+    numbers: Vec<usize>,
+    grouped_number: usize,
+    sign: i32,
+    month: i32,
+    month_position: MonthPosition,
+    time_position: usize,
+    decimal_position: DecimalPosition,
+    open_parenthesis: bool,
+    exponent_sign: i32,
+    thousand_count: usize,
+    scanned_type: InputType,
+    may_be_iso8601: Option<bool>,
+    next_string: usize,
+    next_number: usize,
 }
 
 impl InputScan {
@@ -345,6 +348,7 @@ impl InputScan {
             {
                 cursor.position += 1;
             }
+
             let index = self.strings.len();
             let mut symbol = text[start..cursor.position].to_vec();
             if number {
@@ -388,6 +392,7 @@ impl InputScan {
         if let Some(known) = self.may_be_iso8601 {
             return Ok(known);
         }
+
         let result = self.numbers.len() >= 3 && to_int(self.number_string(0))? > 31;
         self.may_be_iso8601 = Some(result);
         Ok(result)
@@ -660,6 +665,7 @@ impl InputScan {
             cursor.skip_blanks();
             self.scanned_type = Percent;
         }
+
         let still_a_number = self.end_time_separator(&mut cursor)
             && self.end_date_separator(&mut cursor)
             && self.end_month(&mut cursor)
@@ -814,6 +820,7 @@ impl InputScan {
             if cursor.skip_string(locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR) {
                 cursor.skip_blanks();
             }
+
             let day_of_week = cursor.skip_name(&locale::DAYS_FROM_SUNDAY);
             if day_of_week == 0 {
                 cursor.position = before_day_name;
@@ -1071,6 +1078,7 @@ impl InputScan {
         if self.decimal_position == DecimalPosition::Start {
             digits.extend_from_slice(b"0.");
         }
+
         let mut index = 0;
         while index <= self.thousand_count {
             digits.extend_from_slice(self.number_string(index));
