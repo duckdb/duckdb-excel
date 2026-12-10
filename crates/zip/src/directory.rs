@@ -334,7 +334,7 @@ fn parse_entry(record: &[u8], shift: u64) -> Option<(ZipEntry, Record)> {
     let _comment = fields.bytes(comment_len)?;
 
     let [uncompressed_size, compressed_size, header_offset] =
-        widened(extra, [uncompressed_size, compressed_size, header_offset])?;
+        with_zip64_extra(extra, [uncompressed_size, compressed_size, header_offset])?;
     let (name, raw_name) = decode_name(name);
     let entry = ZipEntry {
         name,
@@ -357,7 +357,7 @@ fn parse_entry(record: &[u8], shift: u64) -> Option<(ZipEntry, Record)> {
     Some((entry, record))
 }
 
-fn widened(extra: &[u8], mut values: [u64; 3]) -> Option<[u64; 3]> {
+fn with_zip64_extra(extra: &[u8], mut values: [u64; 3]) -> Option<[u64; 3]> {
     if let Some(mut zip64) = zip64_extra(extra).map(Fields::new) {
         for value in &mut values {
             if *value == u64::from(ZIP64_MARKER_32) {

@@ -279,28 +279,29 @@ fn multiply_decimal(digits: &[u8], factor: u64) -> Text {
 }
 
 /// The state of one recognition.
-///
-/// `numbers` holds the indices into `strings` of the digit runs, `grouped_number` the index of a
-/// digit run that absorbed following `,ddd` groups (0 if none). `month` is negative for an
-/// abbreviated name, `time_position` the one-based index of the first string with a time
-/// separator, and `open_parenthesis` is set while a `(` waits for its `)`. `next_string` and
-/// `next_number` are the string and the digit run the recognition has reached.
 struct InputScan {
     strings: Vec<Text>,
     is_number: [bool; MAX_STRINGS],
+    /// The indices into `strings` of the digit runs.
     numbers: Vec<usize>,
+    /// The index of a digit run that absorbed following `,ddd` groups (0 if none).
     grouped_number: usize,
     sign: i32,
+    /// Negative for an abbreviated name.
     month: i32,
     month_position: MonthPosition,
+    /// The one-based index of the first string with a time separator.
     time_position: usize,
     decimal_position: DecimalPosition,
+    /// Set while a `(` waits for its `)`.
     open_parenthesis: bool,
     exponent_sign: i32,
     thousand_count: usize,
     scanned_type: InputType,
     may_be_iso8601: Option<bool>,
+    /// The string the recognition has reached.
     next_string: usize,
+    /// The digit run the recognition has reached.
     next_number: usize,
 }
 

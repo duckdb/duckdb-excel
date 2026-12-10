@@ -125,9 +125,8 @@ impl ConversionPlan {
     }
 }
 
-/// Converts the chunks written to one workbook, which must have a column at least, following the plan it was
-/// made for. Every vector it casts into is written once for a chunk and read only after that, and all of them
-/// are reset before the next chunk.
+/// Converts the chunks written to one workbook (at least one column) by the plan it was made for. Each vector it
+/// casts into is written once per chunk, read after that, and reset before the next chunk.
 #[derive(Debug)]
 pub struct TextConverter {
     date_system: DateSystem,
