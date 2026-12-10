@@ -43,6 +43,17 @@ enum ScratchType {
     Serial,
 }
 
+impl ScratchType {
+    fn logical_type(self, context: &Context) -> Result<LogicalType> {
+        match self {
+            ScratchType::Integer => i32::logical_type(context),
+            ScratchType::Time => TimeValue::logical_type(context),
+            ScratchType::Timestamp => TimestampValue::logical_type(context),
+            ScratchType::Serial => f64::logical_type(context),
+        }
+    }
+}
+
 /// The conversions of the columns of a sheet, decided when the statement is bound.
 #[derive(Debug, Default)]
 pub struct ConversionPlan {
@@ -138,12 +149,7 @@ impl<'a> TextConverter<'a> {
         let scratch_types = plan
             .scratch
             .iter()
-            .map(|scratch_type| match scratch_type {
-                ScratchType::Integer => i32::logical_type(context),
-                ScratchType::Time => TimeValue::logical_type(context),
-                ScratchType::Timestamp => TimestampValue::logical_type(context),
-                ScratchType::Serial => f64::logical_type(context),
-            })
+            .map(|scratch_type| scratch_type.logical_type(context))
             .collect::<Result<Vec<LogicalType>>>()?;
         let scratch = if scratch_types.is_empty() {
             None

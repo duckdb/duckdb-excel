@@ -92,9 +92,8 @@ impl<V: SheetVisitor> XmlHandler for WorksheetParser<V> {
                 self.cell_data.clear();
                 let [cell_type, reference, style] = attributes.get(["t", "r", "s"])?;
                 self.cell_style = style.map_or(0, |style| parse_integer(&style) as u64);
-                self.cell_type = cell_type.map_or(CellType::Number, |cell_type| {
-                    CellType::from_attribute(&cell_type)
-                });
+                self.cell_type =
+                    cell_type.map_or(CellType::Number, |cell_type| CellType::from(&*cell_type));
                 match reference {
                     None => self.cell_pos.col = self.cell_pos.col.wrapping_add(1),
                     Some(reference) => {

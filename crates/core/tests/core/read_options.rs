@@ -251,7 +251,7 @@ fn sheets_are_chosen_by_name() {
 const WORKSHEET_RELATION: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
 
-fn workbook_part(sheets: &str) -> String {
+fn workbook_xml(sheets: &str) -> String {
     format!(
         "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
          xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
@@ -259,7 +259,7 @@ fn workbook_part(sheets: &str) -> String {
     )
 }
 
-fn relations_part(relations: &str) -> String {
+fn relations_xml(relations: &str) -> String {
     format!(
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
          {relations}</Relationships>"
@@ -354,8 +354,8 @@ fn the_last_of_repeated_sheets_and_relationships_counts() {
         book = book.sheet(&format!("S{value}"), &row(1, &[number("A1", value)]));
     }
     let book = book
-        .part("xl/workbook.xml", workbook_part(sheets))
-        .part("xl/_rels/workbook.xml.rels", relations_part(&relations))
+        .part("xl/workbook.xml", workbook_xml(sheets))
+        .part("xl/_rels/workbook.xml.rels", relations_xml(&relations))
         .write("repeated_sheets.xlsx");
     let path = book.path();
     for (sheet, value) in [
@@ -409,8 +409,8 @@ fn a_sheet_is_found_among_very_many() {
     let book = Workbook::new()
         .sheet("S1", &row(1, &[number("A1", 1)]))
         .sheet("S2", &row(1, &[number("A1", 2)]))
-        .part("xl/workbook.xml", workbook_part(&sheets))
-        .part("xl/_rels/workbook.xml.rels", relations_part(&relations))
+        .part("xl/workbook.xml", workbook_xml(&sheets))
+        .part("xl/_rels/workbook.xml.rels", relations_xml(&relations))
         .write("many_sheets.xlsx");
     let path = book.path();
     for (sheet, value) in [

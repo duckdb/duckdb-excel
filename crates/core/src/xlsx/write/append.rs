@@ -13,14 +13,14 @@ use duckdb_neo::Result;
 use excel_zip::ZipWriter;
 
 use crate::{
-    error::{from_io, invalid_input, io},
+    error::{MapIoError, invalid_input, io},
     xlsx::{
         archive::Archive,
         cell::parse_unsigned,
         escape::escape_xml,
         parsers::{
             relationships::{Relation, RelationshipsParser},
-            styles_append::{NumberFormat, StylesAppendParser},
+            styles_append::{NumberFormatEntry, StylesAppendParser},
             workbook::{SheetEntry, WorkbookParser},
         },
         parts::{
@@ -197,7 +197,7 @@ impl AppendPlan {
             target.write_all(content)?;
             target.end_file()
         });
-        written.map_err(|error| from_io(&error))
+        written.map_io_error()
     }
 }
 
@@ -338,7 +338,7 @@ struct StyleNeeds {
 }
 
 impl StyleNeeds {
-    fn resolve(formats: &[NumberFormat], cell_styles: &[u64]) -> StyleNeeds {
+    fn resolve(formats: &[NumberFormatEntry], cell_styles: &[u64]) -> StyleNeeds {
         let mut formats: Vec<(u64, &str)> = formats
             .iter()
             .map(|format| (format.id, format.format_code.as_str()))
@@ -437,8 +437,8 @@ mod tests {
     use super::*;
     use duckdb_neo::error::DuckDBError;
 
-    fn format(id: u64, code: &str) -> NumberFormat {
-        NumberFormat {
+    fn format(id: u64, code: &str) -> NumberFormatEntry {
+        NumberFormatEntry {
             id,
             format_code: code.to_owned(),
         }

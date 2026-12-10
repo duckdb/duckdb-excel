@@ -1,6 +1,7 @@
 //! Writes the rows of a `COPY ... TO` into a workbook.
 
 use std::{
+    str::FromStr,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -10,13 +11,13 @@ use std::{
 };
 
 use duckdb_neo::{
-    DuckDBType, Result, column_data_collection::ColumnDataCollection, connection::Context,
+    DuckDBType, Error, Result, column_data_collection::ColumnDataCollection, connection::Context,
     copy_function::CopyToBindInfo, file::FileSystem, logical_type::LogicalTypeID, value::Value,
 };
 use excel_zip::ZipWriter;
 
 use crate::{
-    error::{binder, from_io, internal, not_implemented, reraise},
+    error::{MapIoError, binder, internal, not_implemented, reraise},
     file::FileWriter,
     xlsx::{
         archive::Archive,
@@ -44,6 +45,21 @@ enum WriteMode {
     Append,
     /// The sheet takes the place of the sheet of the same name.
     Replace,
+}
+
+impl FromStr for WriteMode {
+    type Err = Error;
+
+    fn from_str(mode: &str) -> Result<WriteMode> {
+        match mode {
+            "create" => Ok(WriteMode::Create),
+            "append" => Ok(WriteMode::Append),
+            "replace" => Ok(WriteMode::Replace),
+            _ => Err(binder(format!(
+                "Invalid MODE '{mode}' (expected 'create', 'append', or 'replace')"
+            ))),
+        }
+    }
 }
 
 /// What a `COPY ... TO` writes, decided when the statement is bound.
@@ -178,14 +194,7 @@ fn mode_option(value: &Value) -> Result<WriteMode> {
         binder("MODE option must be a string ('create', 'append', or 'replace')")
     })?
     .to_ascii_lowercase();
-    match mode.as_str() {
-        "create" => Ok(WriteMode::Create),
-        "append" => Ok(WriteMode::Append),
-        "replace" => Ok(WriteMode::Replace),
-        _ => Err(binder(format!(
-            "Invalid MODE '{mode}' (expected 'create', 'append', or 'replace')"
-        ))),
-    }
+    mode.parse()
 }
 
 /// How often a file operation that fails is tried, and how long to wait in between: a virus scanner may hold
@@ -399,7 +408,7 @@ impl Export {
         styles: CellStyles,
     ) -> Result<SheetWriter<ZipWriter<FileWriter>>> {
         zip.begin_file(&format!("{WORKSHEETS_DIRECTORY}{sheet_file}"))
-            .map_err(|error| from_io(&error))?;
+            .map_io_error()?;
         Ok(SheetWriter::begin(
             zip,
             &plan.cell_kinds,
@@ -458,13 +467,14 @@ impl Export {
         } = self;
         let file_system = FileSystem::new(context)?;
         let written = sheet.finish().and_then(|mut zip| {
-            zip.end_file().map_err(|error| from_io(&error))?;
+            zip.end_file().map_io_error()?;
             match &completion {
-                Completion::NewWorkbook => write_workbook_parts(&mut zip, &plan.sheet_name)
-                    .map_err(|error| from_io(&error))?,
+                Completion::NewWorkbook => {
+                    write_workbook_parts(&mut zip, &plan.sheet_name).map_io_error()?
+                }
                 Completion::Appended { plan, .. } => plan.write_patched_parts(&mut zip)?,
             }
-            zip.finish().map_err(|error| from_io(&error))?.close()
+            zip.finish().map_io_error()?.close()
         });
         let Completion::Appended {
             sibling: Some(sibling),

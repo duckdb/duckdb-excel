@@ -126,9 +126,9 @@ pub enum CellType {
     FormulaString,
 }
 
-impl CellType {
-    /// Only the first letter decides for numbers, dates, booleans and errors.
-    pub fn from_attribute(value: &str) -> CellType {
+/// Only the first letter decides for numbers, dates, booleans and errors.
+impl From<&str> for CellType {
+    fn from(value: &str) -> CellType {
         match value.as_bytes() {
             [b'n', ..] => CellType::Number,
             [b's'] => CellType::SharedString,
@@ -297,7 +297,7 @@ mod tests {
             ("", CellType::Unknown),
             ("x", CellType::Unknown),
         ] {
-            assert_eq!(CellType::from_attribute(text), cell_type, "{text}");
+            assert_eq!(CellType::from(text), cell_type, "{text}");
         }
     }
 

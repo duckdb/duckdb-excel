@@ -5,7 +5,7 @@ use std::io::Write;
 use duckdb_neo::Result;
 
 use crate::{
-    error::{from_io, internal, invalid_input},
+    error::{MapIoError, internal, invalid_input},
     xlsx::{
         cell::{CellPos, MAX_CELL_ROWS},
         escape::escape_text_into,
@@ -215,7 +215,7 @@ impl<W: Write> SheetWriter<W> {
     fn write_buffer(&mut self) -> Result<()> {
         let written = self.output.write_all(&self.buffer);
         self.buffer.clear();
-        written.map_err(|error| from_io(&error))
+        written.map_io_error()
     }
 
     fn row_limit_exceeded(&self) -> duckdb_neo::Error {

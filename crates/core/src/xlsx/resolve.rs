@@ -2,7 +2,12 @@
 
 use std::collections::HashMap;
 
-use duckdb_neo::Result;
+use duckdb_neo::{
+    DuckDBType, Result,
+    connection::Context,
+    logical_type::LogicalType,
+    types::{DateValue, TimeValue, TimestampValue},
+};
 
 use crate::{
     duckdb_compat::candidates_error_message,
@@ -51,6 +56,17 @@ impl ColumnType {
             ColumnType::Date => "DATE",
             ColumnType::Time => "TIME",
             ColumnType::Timestamp => "TIMESTAMP",
+        }
+    }
+
+    pub fn logical_type(self, context: &Context) -> Result<LogicalType> {
+        match self {
+            ColumnType::Varchar => String::logical_type(context),
+            ColumnType::Boolean => bool::logical_type(context),
+            ColumnType::Double => f64::logical_type(context),
+            ColumnType::Date => DateValue::logical_type(context),
+            ColumnType::Time => TimeValue::logical_type(context),
+            ColumnType::Timestamp => TimestampValue::logical_type(context),
         }
     }
 }

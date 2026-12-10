@@ -8,7 +8,7 @@ use duckdb_neo::{
     logical_type::{LogicalType, LogicalTypeID},
     signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
     table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
-    types::{Any, DateValue, TimeValue, TimestampValue},
+    types::Any,
     value::Value,
 };
 
@@ -20,7 +20,7 @@ use crate::{
         archive::Archive,
         names::{normalize_column_name, trim_whitespace},
         options::{NAMED_PARAMETERS, NamedOptions, ReadOptions, Setter},
-        resolve::{ColumnType, resolve_sheet},
+        resolve::resolve_sheet,
         scan::{ScanPlan, SheetSource, data_source},
     },
 };
@@ -95,17 +95,6 @@ fn named_options<'a>(
     Ok(options)
 }
 
-fn logical_type(context: &Context, column_type: ColumnType) -> Result<LogicalType> {
-    match column_type {
-        ColumnType::Varchar => String::logical_type(context),
-        ColumnType::Boolean => bool::logical_type(context),
-        ColumnType::Double => f64::logical_type(context),
-        ColumnType::Date => DateValue::logical_type(context),
-        ColumnType::Time => TimeValue::logical_type(context),
-        ColumnType::Timestamp => TimestampValue::logical_type(context),
-    }
-}
-
 /// Reads one sheet of an XLSX file; the scan is single-threaded and returns rows in sheet order.
 ///
 /// The C API has no optional parameter without a default, so the named parameters default to NULL and a NULL
@@ -152,7 +141,7 @@ impl TableFunctionCallbacks for ReadXlsx {
         let types = layout
             .columns
             .iter()
-            .map(|column| logical_type(context, column.column_type))
+            .map(|column| column.column_type.logical_type(context))
             .collect::<Result<Vec<_>>>()?;
         for (name, logical_type) in names.iter().zip(&types) {
             bind_handle.add_result_column(name, logical_type)?;

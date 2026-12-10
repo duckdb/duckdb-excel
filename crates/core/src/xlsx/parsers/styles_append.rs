@@ -10,7 +10,7 @@ use crate::xlsx::{
 
 /// A `numFmt` element: a number format the workbook defines.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NumberFormat {
+pub struct NumberFormatEntry {
     pub id: u64,
     pub format_code: String,
 }
@@ -20,7 +20,7 @@ pub struct NumberFormat {
 #[derive(Debug, Default)]
 pub struct StylesAppendParser {
     state: StyleSheetState,
-    pub number_formats: Vec<NumberFormat>,
+    pub number_formats: Vec<NumberFormatEntry>,
     pub cell_styles: Vec<u64>,
 }
 
@@ -33,7 +33,7 @@ impl XmlHandler for StylesAppendParser {
                 let Some(id) = id else {
                     return Err(invalid_number_format());
                 };
-                self.number_formats.push(NumberFormat {
+                self.number_formats.push(NumberFormatEntry {
                     id: parse_integer(&id) as u64,
                     format_code: format_code
                         .map(|code| code.into_owned())
@@ -68,8 +68,8 @@ mod tests {
         Ok(parser)
     }
 
-    fn format(id: u64, code: &str) -> NumberFormat {
-        NumberFormat {
+    fn format(id: u64, code: &str) -> NumberFormatEntry {
+        NumberFormatEntry {
             id,
             format_code: code.to_owned(),
         }
