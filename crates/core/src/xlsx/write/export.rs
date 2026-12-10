@@ -336,6 +336,7 @@ enum Completion {
 struct Export {
     sheet: SheetWriter<ZipWriter<FileWriter>>,
     completion: Completion,
+    converter: Option<TextConverter>,
 }
 
 impl Export {
@@ -353,6 +354,7 @@ impl Export {
                 |sheet| Export {
                     sheet,
                     completion: Completion::NewWorkbook,
+                    converter: None,
                 },
             )?
         };
@@ -391,6 +393,7 @@ impl Export {
                     plan: append,
                     sibling,
                 },
+                converter: None,
             }),
             Err(error) => {
                 if let Some(sibling) = &sibling {
@@ -438,20 +441,26 @@ impl Export {
             }
             return Ok(());
         }
-        let date_system = match &self.completion {
-            Completion::NewWorkbook => DateSystem::Since1900,
-            Completion::Appended { plan, .. } => plan.date_system,
+        let converter = match &mut self.converter {
+            Some(converter) => converter,
+            None => {
+                let date_system = match &self.completion {
+                    Completion::NewWorkbook => DateSystem::Since1900,
+                    Completion::Appended { plan, .. } => plan.date_system,
+                };
+                let converter = TextConverter::new(context, &plan.conversions, date_system)?;
+                self.converter.insert(converter)
+            }
         };
-        let mut converter = TextConverter::new(context, &plan.conversions, date_system)?;
         let mut scan = input.to_scan(context)?;
         while let Some(chunk) = scan.next_chunk()? {
-            converter.convert(chunk)?;
+            converter.convert(context, &plan.conversions, chunk)?;
             let columns = converter.texts()?;
             for row in 0..chunk.row_count()? {
                 self.sheet.begin_row();
                 for (column, texts) in columns.iter().enumerate() {
                     if let Some(text) = texts.get(row)? {
-                        self.sheet.cell(column, text.as_bytes())?;
+                        self.sheet.cell(column, text)?;
                     }
                 }
                 self.sheet.end_row()?;
@@ -464,6 +473,7 @@ impl Export {
         let Export {
             sheet,
             mut completion,
+            ..
         } = self;
         let file_system = FileSystem::new(context)?;
         let written = sheet.finish().and_then(|mut zip| {
@@ -493,7 +503,9 @@ impl Export {
     }
 
     fn discard(self, file_system: &FileSystem<'_>) {
-        let Export { sheet, completion } = self;
+        let Export {
+            sheet, completion, ..
+        } = self;
         drop(sheet);
         if let Completion::Appended {
             sibling: Some(sibling),

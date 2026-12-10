@@ -510,8 +510,8 @@ impl Emitter<'_> {
             vector.set_size(rows)?;
         }
         let mut writer = vector.as_mut().map(Vector::writer).transpose()?;
-        for row in 0..rows {
-            let value = match serials.get(row)?.map(|serial| (*serial, convert(*serial))) {
+        for (row, serial) in serials.iter().enumerate() {
+            let value = match serial.map(|serial| (*serial, convert(*serial))) {
                 None => None,
                 Some((_, Ok(value))) => Some(value),
                 Some((_, Err(_))) if self.plan.ignore_errors => None,
