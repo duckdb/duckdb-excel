@@ -13,7 +13,7 @@
 use crate::FormatError;
 use crate::locale;
 use crate::math::pow;
-use crate::text::{self, Text};
+use crate::text::{Text, TextSlice};
 
 const MAX_STRINGS: usize = 20;
 const MAX_INPUT_LENGTH: usize = 308;
@@ -176,7 +176,7 @@ fn to_int(digits: &[u8]) -> Result<i32, FormatError> {
     if digits.is_empty() {
         return Err(FormatError);
     }
-    text::parse_decimal(digits)
+    digits.parse_decimal()
 }
 
 fn string_to_double(text: &[u8]) -> f64 {

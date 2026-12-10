@@ -18,11 +18,11 @@ use crate::calendar::{CalendarDate, EPOCH_OFFSET};
 use crate::condition::parse_limit;
 use crate::locale;
 use crate::math::{
-    Notation, double_to_string, integer_digits, pow, round_half_up_corrected, to_u64,
+    Notation, X86Truncate, double_to_string, integer_digits, pow, round_half_up_corrected,
 };
 use crate::scanner::{DigitGrouping, FormatScanner, GENERAL_IN_FORMAT, ScanInfo};
 use crate::symbol::{FormatType, Keyword, Symbol, SymbolKind};
-use crate::text::{self, Text};
+use crate::text::{Text, TextEdit, TextSlice};
 
 // The integer part of fractions and elapsed seconds must not exceed this.
 const MAX_U32: f64 = 4294967295.0;
@@ -113,7 +113,7 @@ fn is_escaped(format: &[u8], before: u16) -> Result<bool, FormatError> {
     let mut escaped = false;
     let mut position = usize::from(before);
     // An odd run of \, _ and * makes the next character part of an escape, a blank or a fill.
-    while position > 0 && matches!(text::at(format, position)?, b'*' | b'\\' | b'_') {
+    while position > 0 && matches!(format.at(position)?, b'*' | b'\\' | b'_') {
         escaped = !escaped;
         position -= 1;
     }
@@ -128,7 +128,7 @@ fn erase_blanks(format: &mut Text, position: u16, length: u16) -> Result<u16, Fo
         .iter()
         .take_while(|&&byte| byte == b' ')
         .count();
-    text::erase(format, start, blanks)?;
+    format.erase_at(start, blanks)?;
     Ok(blanks as u16)
 }
 
@@ -153,7 +153,7 @@ fn next_bracket_symbol(
     let mut state = State::Start;
     symbol.clear();
     while *position < length {
-        let token = text::at(format, usize::from(*position))?;
+        let token = format.at(usize::from(*position))?;
         *position += 1;
         if token == b' ' && matches!(state, State::Start | State::Bracketed | State::Condition) {
             *position -= 1;
@@ -178,7 +178,7 @@ fn next_bracket_symbol(
             },
             State::Bracketed => match token {
                 b'<' | b'>' | b'=' => {
-                    text::erase_all(symbol, b'[');
+                    symbol.erase_all(b'[');
                     symbol.push(token);
                     letter = token;
                     state = State::Condition;
@@ -189,8 +189,8 @@ fn next_bracket_symbol(
                     });
                 }
                 b'$' => {
-                    if text::at(format, usize::from(*position))? == b'-' {
-                        text::erase_all(symbol, b'[');
+                    if format.at(usize::from(*position))? == b'-' {
+                        symbol.erase_all(b'[');
                         kind = BracketSymbol::Prefix;
                         state = State::Prefix;
                     } else {
@@ -208,7 +208,7 @@ fn next_bracket_symbol(
                     letter = token;
                 }
                 _ => {
-                    text::erase_all(symbol, b'[');
+                    symbol.erase_all(b'[');
                     symbol.push(token);
                     kind = BracketSymbol::Prefix;
                     state = State::Prefix;
@@ -233,7 +233,7 @@ fn next_bracket_symbol(
                     if !is_time_letter(token) {
                         kind = BracketSymbol::Prefix;
                     }
-                    text::erase_all(symbol, b'[');
+                    symbol.erase_all(b'[');
                     symbol.push(token);
                     state = State::Prefix;
                 }
@@ -279,7 +279,7 @@ fn read_limit_text(
     let mut length = format.len() as u16;
     symbol.clear();
     while *position < length {
-        let token = text::at(format, usize::from(*position))?;
+        let token = format.at(usize::from(*position))?;
         if token == b']' {
             break;
         }
@@ -301,8 +301,8 @@ fn replace_section(
 ) -> Result<(), FormatError> {
     // A position before the start erases to the end of the format code.
     let count = usize::from(*position).checked_sub(usize::from(start));
-    text::erase(format, usize::from(start), count.unwrap_or(usize::MAX))?;
-    text::insert(format, usize::from(start), replacement)?;
+    format.erase_at(usize::from(start), count.unwrap_or(usize::MAX))?;
+    format.insert_at(usize::from(start), replacement)?;
     *position = (usize::from(start) + replacement.len()) as u16;
     Ok(())
 }
@@ -358,12 +358,12 @@ impl NumberFormat {
                         // Anything but a number is replaced by 0, also in the format code.
                         if limit.is_none() {
                             position -= count;
-                            text::erase(&mut format, usize::from(position), usize::from(count))?;
-                            text::insert_byte(&mut format, usize::from(position), b'0')?;
+                            format.erase_at(usize::from(position), usize::from(count))?;
+                            format.insert_byte_at(usize::from(position), b'0')?;
                             position = position.wrapping_add(1);
                         }
                         limits[index] = limit.unwrap_or(0.0);
-                        if text::at(&format, usize::from(position))? != b']' {
+                        if format.at(usize::from(position))? != b']' {
                             failed = true;
                             break;
                         }
@@ -372,8 +372,8 @@ impl NumberFormat {
                     }
                     BracketSymbol::Prefix => {
                         replace_section(&mut format, start, &mut position, &section_text)?;
-                        text::insert_byte(&mut format, usize::from(position), b']')?;
-                        text::insert_byte(&mut format, usize::from(start), b'[')?;
+                        format.insert_byte_at(usize::from(position), b']')?;
+                        format.insert_byte_at(usize::from(start), b'[')?;
                         position = position.wrapping_add(2);
                         start = position;
                     }
@@ -397,7 +397,7 @@ impl NumberFormat {
                     if result == 0 && count != 0 {
                         replace_section(&mut format, start, &mut position, &section_text)?;
                         if usize::from(position) < format.len() {
-                            text::insert_byte(&mut format, usize::from(position), b';')?;
+                            format.insert_byte_at(usize::from(position), b';')?;
                             position = position.wrapping_add(1);
                         }
                         let section = Section::scanned(&mut scanner, count);
@@ -418,7 +418,7 @@ impl NumberFormat {
             if format.len() == usize::from(position) {
                 if index == 2 && symbol == BracketSymbol::Format {
                     let before = usize::from(position).checked_sub(1).ok_or(FormatError)?;
-                    text::at(&format, before)?;
+                    format.at(before)?;
                 }
                 cancel = true;
             }
@@ -569,15 +569,15 @@ fn insert_keyword(
     number: f64,
 ) -> Result<(), FormatError> {
     match keyword {
-        Keyword::BankSymbol => text::insert(digits, at, locale::CURRENCY_BANK_SYMBOL),
-        Keyword::General => text::insert(digits, at, &general(number)?),
+        Keyword::BankSymbol => digits.insert_at(at, locale::CURRENCY_BANK_SYMBOL),
+        Keyword::General => digits.insert_at(at, &general(number)?),
         _ => Ok(()),
     }
 }
 
 fn general(number: f64) -> Result<Text, FormatError> {
     let mut text = standard(number)?;
-    text::erase_leading(&mut text, b'-');
+    text.erase_leading(b'-');
     Ok(text)
 }
 
@@ -631,7 +631,7 @@ fn append_date_keyword(
         Keyword::Month2 => push_int2(output, i32::from(date.month_index) + 1),
         Keyword::MonthAbbreviation => output.extend_from_slice(name(month, false)),
         Keyword::MonthName => output.extend_from_slice(name(month, true)),
-        Keyword::MonthInitial => output.push(text::at(name(month, true), 0)?),
+        Keyword::MonthInitial => output.push(name(month, true).at(0)?),
         Keyword::Quarter => output.extend_from_slice(quarter.abbreviation.as_bytes()),
         Keyword::QuarterName => output.extend_from_slice(quarter.full.as_bytes()),
         Keyword::Day => push_int(output, i32::from(date.day)),
@@ -681,15 +681,15 @@ struct Clock {
 
 impl Clock {
     fn new(time: f64, info: &ScanInfo) -> Clock {
-        let seconds = to_u64(time.floor());
+        let seconds = time.floor().x86_u64();
         let mut fraction = double_to_string(
             time - seconds as f64,
             Notation::Fixed,
             i32::from(info.count_post),
             false,
         );
-        text::erase_leading(&mut fraction, b'0');
-        text::erase_leading(&mut fraction, b'.');
+        fraction.erase_leading(b'0');
+        fraction.erase_leading(b'.');
 
         let (mut hour, minute, second) = match (info.thousand, info.thousand_count) {
             (false, _) => ((seconds / 3600) % 24, (seconds % 3600) / 60, seconds % 60),
@@ -727,7 +727,7 @@ impl Clock {
             if self.fraction_position >= usize::from(self.fraction_digits) {
                 break;
             }
-            output.push(text::at(&self.fraction, self.fraction_position)?);
+            output.push(self.fraction.at(self.fraction_position)?);
             self.fraction_position += 1;
         }
         Ok(())
@@ -870,7 +870,7 @@ fn digit_fill(
     }
     while *position > start {
         if i32::from(*digit_count) == grouping.position() {
-            text::insert_byte(digits, usize::from(*position), locale::THOUSAND_SEPARATOR)?;
+            digits.insert_byte_at(usize::from(*position), locale::THOUSAND_SEPARATOR)?;
             grouping.advance();
         }
         *digit_count = digit_count.wrapping_add(1);
@@ -903,19 +903,19 @@ fn fill_with_thousands(
                 if kind == SymbolKind::DecimalSeparator {
                     grouping.reset();
                 }
-                text::insert(digits, usize::from(position), symbol)?;
+                digits.insert_at(usize::from(position), symbol)?;
                 if position == 0 {
                     leading_chars = leading_chars.wrapping_add(symbol.len() as u16);
                 }
             }
-            SymbolKind::Blank => text::insert_byte(digits, usize::from(position), b' ')?,
+            SymbolKind::Blank => digits.insert_byte_at(usize::from(position), b' ')?,
             SymbolKind::ThousandSeparator => {
                 if !do_thousands && index + 1 < section.symbols.len() {
                     do_thousands = section.shows_separator(index);
                 }
                 if do_thousands {
                     if position > 0 {
-                        text::insert(digits, usize::from(position), symbol)?;
+                        digits.insert_at(usize::from(position), symbol)?;
                     } else if digit_count < wanted_digits {
                         // In front of the number a leading # shows nothing and a ? a blank.
                         let leader = if index > 0 && section.kind(index - 1) == SymbolKind::Digit {
@@ -925,8 +925,8 @@ fn fill_with_thousands(
                         };
                         match leader {
                             Some(b'#') => {}
-                            Some(b'?') => text::insert_byte(digits, 0, b' ')?,
-                            _ => text::insert(digits, 0, symbol)?,
+                            Some(b'?') => digits.insert_byte_at(0, b' ')?,
+                            _ => digits.insert_at(0, symbol)?,
                         }
                     }
                     grouping.advance();
@@ -999,7 +999,7 @@ fn number_fill(
         match kind {
             SymbolKind::Star => {}
             SymbolKind::Blank => {
-                text::insert_byte(digits, usize::from(*position), b' ')?;
+                digits.insert_byte_at(usize::from(*position), b' ')?;
                 *position = position.wrapping_add(1);
             }
             SymbolKind::ThousandSeparator => {
@@ -1007,7 +1007,7 @@ fn number_fill(
                     do_thousands = section.shows_separator(*index);
                 }
                 if do_thousands && *position > 0 {
-                    text::insert(digits, usize::from(*position), symbol)?;
+                    digits.insert_at(usize::from(*position), symbol)?;
                 }
             }
             SymbolKind::Digit => {
@@ -1026,7 +1026,7 @@ fn number_fill(
             SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
                 insert_keyword(digits, usize::from(*position), keyword, number)?;
             }
-            _ => text::insert(digits, usize::from(*position), symbol)?,
+            _ => digits.insert_at(usize::from(*position), symbol)?,
         }
         *index -= 1;
     }
@@ -1069,10 +1069,10 @@ fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, F
             } else {
                 digits = double_to_string(number, Notation::Fixed, decimals as i32, false);
             }
-            text::erase_leading(&mut digits, b'0');
+            digits.erase_leading(b'0');
         } else if number != 0.0 {
             digits = double_to_string(number, Notation::Fixed, 0, false);
-            text::erase_leading(&mut digits, b'0');
+            digits.erase_leading(b'0');
         }
         if let Some(point) = digits.iter().position(|&byte| byte == b'.') {
             is_integer = digits[point + 1..].iter().all(|&byte| byte == b'0');
@@ -1097,18 +1097,18 @@ fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, F
             let symbol = section.text(index);
             let at = usize::from(position);
             match kind {
-                SymbolKind::Blank => text::insert_byte(&mut digits, at, b' ')?,
+                SymbolKind::Blank => digits.insert_byte_at(at, b' ')?,
                 SymbolKind::String | SymbolKind::Currency | SymbolKind::Percent => {
-                    text::insert(&mut digits, at, symbol)?;
+                    digits.insert_at(at, symbol)?;
                 }
                 SymbolKind::ThousandSeparator if info.thousand_count == 0 => {
-                    text::insert(&mut digits, at, symbol)?;
+                    digits.insert_at(at, symbol)?;
                 }
                 SymbolKind::Digit => {
                     for &placeholder in symbol.iter().rev() {
                         position = position.wrapping_sub(1);
                         let at = usize::from(position);
-                        if text::at(&digits, at)? != b'0' {
+                        if digits.at(at)? != b'0' {
                             trailing = false;
                         }
                         if !trailing {
@@ -1127,7 +1127,7 @@ fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, F
                                 digits[at] = b' ';
                                 filled = true;
                             }
-                            _ if !filled => text::erase(&mut digits, at, 1)?,
+                            _ if !filled => digits.erase_at(at, 1)?,
                             _ => {}
                         }
                     }
@@ -1205,7 +1205,7 @@ fn farey_fraction(number: &mut f64, basis: u64) -> Result<(u64, u64, bool), Form
     let number = *number;
 
     // Two neighbours in the series enclosing the number, starting from denominator `basis`.
-    let mut x0 = to_u64((number * basis as f64).floor());
+    let mut x0 = (number * basis as f64).floor().x86_u64();
     let mut y0;
     let mut x1;
     let mut y1;
@@ -1300,7 +1300,7 @@ fn decimal_fraction(
     denominator_digits: u16,
 ) -> Result<(u64, u64), FormatError> {
     let mut denominator = 10_000_000;
-    let mut numerator = to_u64((0.5 + number * 10_000_000.0).floor());
+    let mut numerator = (0.5 + number * 10_000_000.0).floor().x86_u64();
     let divisor = gcd(denominator, numerator);
     if divisor > 1 {
         denominator = divide(denominator, divisor)?;
@@ -1316,7 +1316,7 @@ fn decimal_fraction(
     if denominator > basis {
         denominator = basis;
         let scale = pow(10.0, f64::from(denominator_digits));
-        numerator = to_u64((0.5 + number * scale).floor());
+        numerator = (0.5 + number * scale).floor().x86_u64();
         let divisor = approximate_gcd(denominator, numerator);
         if divisor > 1 {
             denominator = divide(denominator, divisor)?;
@@ -1337,13 +1337,16 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
     if info.count_exp == 0 {
         return Ok(Text::new());
     }
-    let basis = to_u64(pow(10.0, f64::from(info.count_exp)).floor()).wrapping_sub(1);
+    let basis = pow(10.0, f64::from(info.count_exp))
+        .floor()
+        .x86_u64()
+        .wrapping_sub(1);
     let mut numerator;
     let mut denominator;
     if info.exp_val != 0 {
         denominator = u64::from(info.exp_val);
         let scaled = number * denominator as f64;
-        numerator = to_u64(scaled.floor());
+        numerator = scaled.floor().x86_u64();
         if scaled - numerator as f64 >= 0.5 {
             numerator = numerator.wrapping_add(1);
         }
@@ -1369,7 +1372,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
         if total > MAX_U32 {
             return Ok(locale::ERROR_STRING.to_vec());
         }
-        numerator = to_u64(total.floor());
+        numerator = total.floor().x86_u64();
     } else if !(whole == 0.0 && numerator != 0) {
         // The sign bit shows for -0 and NaN, the only values that can still carry it.
         if whole.is_sign_negative() {
@@ -1378,7 +1381,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
         if whole.is_nan() {
             integer.extend_from_slice(b"nan");
         } else {
-            integer.extend_from_slice(to_u64(whole).to_string().as_bytes());
+            integer.extend_from_slice(whole.x86_u64().to_string().as_bytes());
         }
     }
     let mut numerator_text = Text::new();
@@ -1405,7 +1408,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
         let slash = if no_fraction {
             b' '
         } else {
-            text::at(section.text(index), 0)?
+            section.text(index).at(0)?
         };
         denominator_text.insert(0, slash);
         more = index > 0;
@@ -1423,7 +1426,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
             SymbolKind::FractionBlank,
         )?;
         if section.kind(index) == SymbolKind::FractionBlank {
-            text::insert(&mut numerator_text, 0, section.text(index))?;
+            numerator_text.insert_at(0, section.text(index))?;
             more = index > 0;
             index = index.saturating_sub(1);
         }
@@ -1461,7 +1464,7 @@ fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Tex
     let mut exponent_is_negative = false;
     if let Some(e_position) = mantissa.iter().position(|&byte| byte == b'E') {
         let mut start = e_position + 1;
-        match text::at(&mantissa, start)? {
+        match mantissa.at(start)? {
             b'-' => {
                 exponent_is_negative = true;
                 start += 1;
@@ -1469,9 +1472,9 @@ fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Tex
             b'+' => start += 1,
             _ => {}
         }
-        exponent.extend_from_slice(text::tail(&mantissa, start)?);
+        exponent.extend_from_slice(mantissa.tail(start)?);
         mantissa.truncate(e_position);
-        text::erase_all(&mut mantissa, b'.');
+        mantissa.erase_all(b'.');
         // More than one integer digit shifts the exponent.
         if info.count_pre != 1 {
             let mut value = exponent.iter().fold(0i32, |value, &digit| {
@@ -1498,7 +1501,7 @@ fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Tex
         SymbolKind::Exponent,
     )?;
     let mut zeros = 0;
-    while zeros < usize::from(position) && text::at(&exponent, zeros)? == b'0' {
+    while zeros < usize::from(position) && exponent.at(zeros)? == b'0' {
         zeros += 1;
     }
     exponent.drain(..zeros);
@@ -1511,7 +1514,7 @@ fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Tex
         } else if symbol.get(1) == Some(&b'+') {
             exponent.insert(0, b'+');
         }
-        exponent.insert(0, text::at(symbol, 0)?);
+        exponent.insert(0, symbol.at(0)?);
         more = index > 0;
         index = index.saturating_sub(1);
     }

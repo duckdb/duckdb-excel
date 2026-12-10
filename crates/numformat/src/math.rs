@@ -50,32 +50,43 @@ fn pow10(exponent: i32) -> f64 {
     }
 }
 
-fn to_i32(value: f64) -> i32 {
-    if value > -2147483649.0 && value < 2147483648.0 {
-        value as i32
-    } else {
-        i32::MIN
-    }
+/// Truncation towards zero with the results x86-64 gives for NaN and out-of-range values (see the module doc).
+pub(crate) trait X86Truncate {
+    fn x86_i32(self) -> i32;
+
+    fn x86_i64(self) -> i64;
+
+    fn x86_u64(self) -> u64;
 }
 
-pub(crate) fn to_i64(value: f64) -> i64 {
-    if (-9223372036854775808.0..9223372036854775808.0).contains(&value) {
-        value as i64
-    } else {
-        i64::MIN
+impl X86Truncate for f64 {
+    fn x86_i32(self) -> i32 {
+        if self > -2147483649.0 && self < 2147483648.0 {
+            self as i32
+        } else {
+            i32::MIN
+        }
     }
-}
 
-pub(crate) fn to_u64(value: f64) -> u64 {
-    if value >= 9223372036854775808.0 {
-        (to_i64(value - 9223372036854775808.0) as u64) ^ (1 << 63)
-    } else {
-        to_i64(value) as u64
+    fn x86_i64(self) -> i64 {
+        if (-9223372036854775808.0..9223372036854775808.0).contains(&self) {
+            self as i64
+        } else {
+            i64::MIN
+        }
+    }
+
+    fn x86_u64(self) -> u64 {
+        if self >= 9223372036854775808.0 {
+            ((self - 9223372036854775808.0).x86_i64() as u64) ^ (1 << 63)
+        } else {
+            self.x86_i64() as u64
+        }
     }
 }
 
 fn decimal_exponent(value: f64) -> i32 {
-    to_i32(value.log10().floor())
+    value.log10().floor().x86_i32()
 }
 
 pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
@@ -110,7 +121,7 @@ pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
 
 pub(crate) fn integer_digits(value: f64) -> i64 {
     if !(1e-7..=1e7).contains(&value) {
-        return to_i64(value.log10().floor()).wrapping_add(1);
+        return value.log10().floor().x86_i64().wrapping_add(1);
     }
     let mut value = value;
     let mut digits = 1;
@@ -195,9 +206,9 @@ pub(crate) fn double_to_string(
         loop {
             if index < 15 {
                 let digit = if digits - 1 == 0 && index > 0 && index < 14 {
-                    to_i32((value + CORRECTION[15 - index]).floor())
+                    (value + CORRECTION[15 - index]).floor().x86_i32()
                 } else {
-                    to_i32(value + 1e-15)
+                    (value + 1e-15).x86_i32()
                 };
                 if digit >= 10 {
                     if buffer.is_empty() {
@@ -321,14 +332,14 @@ mod tests {
 
     #[test]
     fn integer_conversions_of_unrepresentable_values() {
-        assert_eq!(to_i32(f64::NAN), i32::MIN);
-        assert_eq!(to_i32(-2147483648.9), i32::MIN);
-        assert_eq!(to_i32(2147483648.0), i32::MIN);
-        assert_eq!(to_i64(f64::INFINITY), i64::MIN);
-        assert_eq!(to_u64(f64::NAN), 1 << 63);
-        assert_eq!(to_u64(-2.5), u64::MAX - 1);
-        assert_eq!(to_u64(1.8446744073709552e19), 0);
-        assert_eq!(to_u64(9223372036854775808.0), 1 << 63);
+        assert_eq!(f64::NAN.x86_i32(), i32::MIN);
+        assert_eq!((-2147483648.9f64).x86_i32(), i32::MIN);
+        assert_eq!(2147483648.0f64.x86_i32(), i32::MIN);
+        assert_eq!(f64::INFINITY.x86_i64(), i64::MIN);
+        assert_eq!(f64::NAN.x86_u64(), 1 << 63);
+        assert_eq!((-2.5f64).x86_u64(), u64::MAX - 1);
+        assert_eq!(1.8446744073709552e19f64.x86_u64(), 0);
+        assert_eq!(9223372036854775808.0f64.x86_u64(), 1 << 63);
     }
 
     #[test]

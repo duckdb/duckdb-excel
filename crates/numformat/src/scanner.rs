@@ -20,7 +20,7 @@
 use crate::FormatError;
 use crate::locale;
 use crate::symbol::{FormatType, Keyword, Symbol, SymbolKind};
-use crate::text::{self, Text};
+use crate::text::{Text, TextSlice};
 
 const MAX_SYMBOLS: usize = 100;
 
@@ -202,7 +202,7 @@ fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatErro
                     *position = start + length;
                     // An E is the exponent of a scientific format if a sign or a digit follows.
                     if keyword == Keyword::EraYear {
-                        match text::at(format, *position)? {
+                        match format.at(*position)? {
                             sign @ (b'+' | b'-') => {
                                 symbol.push(sign);
                                 keyword = Keyword::Exponent;
@@ -246,11 +246,11 @@ fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatErro
                     continue;
                 }
                 // The slash of a split "A/P" or "AM/PM" stays in the word.
-                if token == b'/' && matches!(text::at(format, *position)?, b'P' | b'p') {
+                if token == b'/' && matches!(format.at(*position)?, b'P' | b'p') {
                     let is_am_pm = match symbol.as_slice() {
                         [b'A' | b'a'] => true,
                         [b'A' | b'a', b'M' | b'm'] => {
-                            matches!(text::at(format, *position + 1)?, b'M' | b'm')
+                            matches!(format.at(*position + 1)?, b'M' | b'm')
                         }
                         _ => false,
                     };
@@ -346,7 +346,7 @@ impl FormatScanner {
     }
 
     fn first(&self, index: usize) -> Result<u8, FormatError> {
-        text::at(self.text(index), 0)
+        self.text(index).at(0)
     }
 
     fn is(&self, index: usize, byte: u8) -> bool {
@@ -804,7 +804,7 @@ impl FormatScanner {
                         counter = counter.wrapping_add(1);
                         index += 1;
                     }
-                    self.info.exp_val = text::parse_decimal(&digits)? as u32;
+                    self.info.exp_val = digits.parse_decimal()? as u32;
                 }
                 _ => {
                     self.advance(position, index);
@@ -1338,7 +1338,7 @@ impl FormatScanner {
         symbol: usize,
         symbol_start: usize,
     ) -> Result<(), FormatError> {
-        let literal = text::tail(self.text(symbol), symbol_start)?;
+        let literal = self.text(symbol).tail(symbol_start)?;
         if let Some(offset) = literal
             .iter()
             .position(|&byte| byte == locale::CURRENCY_SYMBOL)
