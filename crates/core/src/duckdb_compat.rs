@@ -183,14 +183,7 @@ fn case_insensitive_less(left: &str, right: &str) -> bool {
     upper(left) < upper(right)
 }
 
-/// The suggestions DuckDB appends to "not found" errors: `\n<prefix>: "a", "b"` with up to five of `candidates`
-/// that resemble `target`, or nothing when there are no candidates.
-pub(crate) fn candidates_error_message(
-    candidates: &[String],
-    target: &str,
-    prefix: &str,
-) -> String {
-    const MAX_SUGGESTIONS: usize = 5;
+fn rated_candidates<'a>(candidates: &'a [String], target: &str) -> (Vec<(&'a str, f64)>, f64) {
     // Distances count 3 for a replaced character and 1 for an inserted or deleted one.
     const THRESHOLD: usize = 5;
 
@@ -225,7 +218,19 @@ pub(crate) fn candidates_error_message(
             }
         })
     });
-    let threshold = rating(THRESHOLD);
+    (rated, rating(THRESHOLD))
+}
+
+/// The suggestions DuckDB appends to "not found" errors: `\n<prefix>: "a", "b"` with up to five of `candidates`
+/// that resemble `target`, or nothing when there are no candidates.
+pub(crate) fn candidates_error_message(
+    candidates: &[String],
+    target: &str,
+    prefix: &str,
+) -> String {
+    const MAX_SUGGESTIONS: usize = 5;
+
+    let (rated, threshold) = rated_candidates(candidates, target);
     let suggestions: Vec<String> = rated
         .iter()
         .enumerate()

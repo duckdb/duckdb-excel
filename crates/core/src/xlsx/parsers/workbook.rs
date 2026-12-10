@@ -1,6 +1,6 @@
 //! `xl/workbook.xml`: the sheets of a workbook and the day it counts serial numbers from.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use duckdb_neo::Result;
 
@@ -92,6 +92,33 @@ impl WorkbookParser {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    fn sheet_entry(&self, attributes: &[(&str, Cow<'_, str>)]) -> Result<SheetEntry> {
+        let value_of = |wanted: &str| {
+            let found = attributes
+                .iter()
+                .find(|(attribute, _)| *attribute == wanted);
+            found.map(|(_, value)| value.as_ref())
+        };
+        let namespaced = attributes
+            .iter()
+            .find(|(attribute, _)| self.is_relationship_id(attribute))
+            .map(|(_, value)| value.as_ref())
+            .filter(|_| !self.is_for_append);
+        let relation_id = namespaced.or_else(|| value_of("r:id"));
+        let invalid = || invalid_input("Invalid sheet entry in workbook.xml");
+        let (Some(name), Some(relation_id)) = (value_of("name"), relation_id) else {
+            return Err(invalid());
+        };
+        if self.is_for_append && (name.is_empty() || relation_id.is_empty()) {
+            return Err(invalid());
+        }
+        Ok(SheetEntry {
+            name: name.to_owned(),
+            relation_id: relation_id.to_owned(),
+            sheet_id: value_of("sheetId").unwrap_or_default().to_owned(),
+        })
+    }
+
     fn is_relationship_id(&self, attribute: &str) -> bool {
         attribute
             .strip_suffix(":id")
@@ -122,30 +149,8 @@ impl XmlHandler for WorkbookParser {
             }
             State::Sheets if name == "sheet" => {
                 self.state = State::Sheet;
-                let value_of = |wanted: &str| {
-                    let found = attributes
-                        .iter()
-                        .find(|(attribute, _)| *attribute == wanted);
-                    found.map(|(_, value)| value.as_ref())
-                };
-                let namespaced = attributes
-                    .iter()
-                    .find(|(attribute, _)| self.is_relationship_id(attribute))
-                    .map(|(_, value)| value.as_ref())
-                    .filter(|_| !self.is_for_append);
-                let relation_id = namespaced.or_else(|| value_of("r:id"));
-                let invalid = || invalid_input("Invalid sheet entry in workbook.xml");
-                let (Some(name), Some(relation_id)) = (value_of("name"), relation_id) else {
-                    return Err(invalid());
-                };
-                if self.is_for_append && (name.is_empty() || relation_id.is_empty()) {
-                    return Err(invalid());
-                }
-                self.sheets.push(SheetEntry {
-                    name: name.to_owned(),
-                    relation_id: relation_id.to_owned(),
-                    sheet_id: value_of("sheetId").unwrap_or_default().to_owned(),
-                });
+                let entry = self.sheet_entry(&attributes)?;
+                self.sheets.push(entry);
             }
             _ => {}
         }

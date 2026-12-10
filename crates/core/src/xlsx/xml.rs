@@ -15,7 +15,7 @@ use std::{
 use duckdb_neo::{Error, Result};
 use quick_xml::{
     XmlVersion,
-    events::{BytesStart, Event},
+    events::{BytesDecl, BytesStart, BytesText, Event},
 };
 
 use crate::{
@@ -465,38 +465,32 @@ impl<R: Read> XmlReader<R> {
                     self.depth = self.depth.saturating_sub(1);
                     handler.end_element(local_name(tag.name().0))?
                 }
-                Event::Text(text) => {
-                    if self.depth == 0 {
-                        if !text.bytes().all(is_xml_whitespace) {
-                            return Err(parse_error(position, "text outside the document element"));
-                        }
-                    } else if has_closing_bracket
-                        && text.as_bytes().contains(&b'>')
-                        && text.contains("]]>")
-                    {
-                        return Err(parse_error(position, "']]>' in text"));
-                    } else if handler.collects_text() {
-                        if has_carriage_return {
-                            handler.text(&text.xml10_content())?;
-                        } else {
-                            handler.text(&text)?;
-                        }
+                Event::Text(text) if self.depth == 0 => {
+                    if !text.bytes().all(is_xml_whitespace) {
+                        return Err(text_outside_root(position));
                     }
                     Flow::Continue
                 }
+                Event::CData(_) | Event::GeneralRef(_) if self.depth == 0 => {
+                    return Err(text_outside_root(position));
+                }
+                Event::Text(text) => {
+                    text_event(
+                        handler,
+                        &text,
+                        position,
+                        has_carriage_return,
+                        has_closing_bracket,
+                    )?;
+                    Flow::Continue
+                }
                 Event::CData(text) => {
-                    if self.depth == 0 {
-                        return Err(parse_error(position, "text outside the document element"));
-                    }
                     if handler.collects_text() {
                         handler.text(&text.xml10_content())?;
                     }
                     Flow::Continue
                 }
                 Event::GeneralRef(reference) => {
-                    if self.depth == 0 {
-                        return Err(parse_error(position, "text outside the document element"));
-                    }
                     let mut utf8 = [0; 4];
                     let text = resolve_reference(&reference, &mut utf8)
                         .map_err(|error| parse_error(position, error))?;
@@ -506,45 +500,25 @@ impl<R: Read> XmlReader<R> {
                     Flow::Continue
                 }
                 Event::Decl(declaration) => {
-                    if !at_start {
-                        return Err(parse_error(
-                            position,
-                            "XML declaration not at the start of the document",
-                        ));
-                    }
-                    declaration
-                        .version()
-                        .map_err(|error| parse_error(position, error))?;
-                    if let Some(declared) = declaration.encoding() {
-                        let declared = declared.map_err(|error| parse_error(position, error))?;
-                        match self.reader.get_ref().encoding.accepts(&declared) {
-                            Declared::Fits => {}
-                            Declared::Differs => {
-                                return Err(parse_error(
-                                    position,
-                                    format_args!(
-                                        "the document is not in the encoding '{declared}' it declares"
-                                    ),
-                                ));
-                            }
-                            Declared::Unknown => return Err(unsupported_encoding(&declared)),
-                        }
-                    }
+                    let encoding = &self.reader.get_ref().encoding;
+                    check_declaration(&declaration, encoding, position, at_start)?;
                     Flow::Continue
                 }
-                Event::Eof => {
-                    let empty = self.bytes_read() == 0;
-                    if !empty && (self.depth > 0 || !self.has_root) {
-                        return Err(parse_error(
-                            position,
-                            "the document ends before its last element is closed",
-                        ));
-                    }
-                    return Ok(Parsed::Done);
-                }
+                Event::Eof => return self.end_of_document(position),
                 Event::Comment(_) | Event::PI(_) | Event::DocType(_) => Flow::Continue,
             };
         }
+    }
+
+    fn end_of_document(&self, position: u64) -> Result<Parsed> {
+        let empty = self.bytes_read() == 0;
+        if !empty && (self.depth > 0 || !self.has_root) {
+            return Err(parse_error(
+                position,
+                "the document ends before its last element is closed",
+            ));
+        }
+        Ok(Parsed::Done)
     }
 
     /// Runs `handler` over the document until it stops the reader or the document ends.
@@ -592,6 +566,59 @@ fn empty_element<H: XmlHandler>(
     // A handler that pauses or stops at the start of an empty element has seen all of it.
     let end = handler.end_element(local_name(tag.name().0))?;
     Ok(start.then(end))
+}
+
+fn text_event<H: XmlHandler>(
+    handler: &mut H,
+    text: &BytesText<'_>,
+    position: u64,
+    has_carriage_return: bool,
+    has_closing_bracket: bool,
+) -> Result<()> {
+    if has_closing_bracket && text.as_bytes().contains(&b'>') && text.contains("]]>") {
+        return Err(parse_error(position, "']]>' in text"));
+    }
+    if handler.collects_text() {
+        if has_carriage_return {
+            handler.text(&text.xml10_content())?;
+        } else {
+            handler.text(text)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_declaration(
+    declaration: &BytesDecl<'_>,
+    encoding: &Encoding,
+    position: u64,
+    at_start: bool,
+) -> Result<()> {
+    if !at_start {
+        return Err(parse_error(
+            position,
+            "XML declaration not at the start of the document",
+        ));
+    }
+    declaration
+        .version()
+        .map_err(|error| parse_error(position, error))?;
+    let Some(declared) = declaration.encoding() else {
+        return Ok(());
+    };
+    let declared = declared.map_err(|error| parse_error(position, error))?;
+    match encoding.accepts(&declared) {
+        Declared::Fits => Ok(()),
+        Declared::Differs => Err(parse_error(
+            position,
+            format_args!("the document is not in the encoding '{declared}' it declares"),
+        )),
+        Declared::Unknown => Err(unsupported_encoding(&declared)),
+    }
+}
+
+fn text_outside_root(position: u64) -> Error {
+    parse_error(position, "text outside the document element")
 }
 
 fn unsupported_encoding(encoding: &str) -> Error {

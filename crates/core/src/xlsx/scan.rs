@@ -276,6 +276,20 @@ enum TextTarget {
     Scratch(usize),
 }
 
+fn text_targets(columns: &[ScanColumn], present: usize) -> (Vec<(usize, TextTarget)>, usize) {
+    let mut targets = Vec::with_capacity(columns.len());
+    let mut casts = 0;
+    for (index, column) in columns.iter().enumerate() {
+        if column.conversion != Conversion::Text {
+            targets.push((index, TextTarget::Scratch(casts)));
+            casts += 1;
+        } else if index < present {
+            targets.push((index, TextTarget::Output(index)));
+        }
+    }
+    (targets, casts)
+}
+
 /// The cells a block of rows has at most when a batch is written to its vectors, and the rows it has at least.
 const BLOCK_CELLS: usize = 32 * 1024;
 const MIN_BLOCK_ROWS: usize = 32;
@@ -304,17 +318,7 @@ impl Emitter<'_> {
             return Ok(());
         }
 
-        let columns = &self.plan.columns;
-        let mut targets = Vec::with_capacity(columns.len());
-        let mut casts = 0;
-        for (index, column) in columns.iter().enumerate() {
-            if column.conversion != Conversion::Text {
-                targets.push((index, TextTarget::Scratch(casts)));
-                casts += 1;
-            } else if index < present {
-                targets.push((index, TextTarget::Output(index)));
-            }
-        }
+        let (targets, casts) = text_targets(&self.plan.columns, present);
         if casts == 0 {
             return self.write_texts(&targets, output, None);
         }
@@ -322,28 +326,44 @@ impl Emitter<'_> {
         let mut texts = DataChunk::create(self.context, vec![varchar; casts], true)?;
         let mut doubles =
             DataChunk::create(self.context, [f64::logical_type(self.context)?], true)?;
-        let unseen_types: Vec<LogicalType> = columns
+        let mut unseen = self.unseen_chunk(present)?;
+        self.write_texts(&targets, output, Some(&mut texts))?;
+        self.convert_texts(&texts, &mut doubles, unseen.as_mut(), output, present)
+    }
+
+    fn unseen_chunk(&self, present: usize) -> Result<Option<DataChunk<'static>>> {
+        let unseen_types: Vec<LogicalType> = self
+            .plan
+            .columns
             .iter()
             .skip(present)
             .filter(|column| column.conversion == Conversion::Cast)
             .map(|column| column.logical_type.clone())
             .collect();
-        let mut unseen = if unseen_types.is_empty() {
-            None
-        } else {
-            Some(DataChunk::create(self.context, unseen_types, true)?)
-        };
-        self.write_texts(&targets, output, Some(&mut texts))?;
+        if unseen_types.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(DataChunk::create(self.context, unseen_types, true)?))
+    }
 
+    fn convert_texts(
+        &self,
+        texts: &DataChunk<'_>,
+        doubles: &mut DataChunk<'_>,
+        mut unseen: Option<&mut DataChunk<'_>>,
+        output: &mut DataChunk<'_>,
+        present: usize,
+    ) -> Result<()> {
         let mut next_text = 0;
         let mut next_unseen = 0;
-        for (index, column) in columns.iter().enumerate() {
+        for (index, column) in self.plan.columns.iter().enumerate() {
             if column.conversion == Conversion::Text {
                 continue;
             }
             let is_present = index < present;
             let text = texts.get_vector_at::<String>(next_text)?;
             next_text += 1;
+            let system = self.plan.date_system;
             match column.conversion {
                 Conversion::Cast if is_present => self.cast(text, output, index, index)?,
                 Conversion::Cast => {
@@ -353,25 +373,23 @@ impl Emitter<'_> {
                     }
                 }
                 Conversion::SerialDate => {
-                    let system = self.plan.date_system;
                     let date = |serial| serial_to_date(serial, system).map(DateValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "DATE", date)?;
+                    self.write_serials(doubles, target, index, "DATE", date)?;
                 }
                 Conversion::SerialTime => {
                     let time = |serial| serial_to_time(serial).map(TimeValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "TIME", time)?;
+                    self.write_serials(doubles, target, index, "TIME", time)?;
                 }
                 Conversion::SerialTimestamp => {
-                    let system = self.plan.date_system;
                     let timestamp =
                         |serial| serial_to_timestamp(serial, system).map(TimestampValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "TIMESTAMP", timestamp)?;
+                    self.write_serials(doubles, target, index, "TIMESTAMP", timestamp)?;
                 }
                 Conversion::Text => {}
             }

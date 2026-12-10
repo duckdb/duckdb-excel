@@ -76,23 +76,14 @@ impl AppendPlan {
         sheet_name: &str,
         replace: bool,
     ) -> Result<AppendPlan> {
-        let mut required = |name: &str| {
-            workbook
-                .read_entry(name)?
-                .ok_or_else(|| io(format!("Required entry '{name}' not found in xlsx file")))
-        };
-        let content_types = required(CONTENT_TYPES_PATH)?;
-        let workbook_xml = required(WORKBOOK_PATH)?;
-        let relations_xml = required(WORKBOOK_RELATIONS_PATH)?;
-        let styles_xml = required(STYLES_PATH)?;
-
+        let parts = RequiredParts::read(workbook)?;
         let WorkbookParser {
             sheets,
             date_system,
             ..
-        } = parsed(&workbook_xml, WorkbookParser::for_append())?;
-        let relations = parsed(&relations_xml, RelationshipsParser::default())?.relations;
-        let styles_parser = parsed(&styles_xml, StylesAppendParser::default())?;
+        } = parsed(&parts.workbook, WorkbookParser::for_append())?;
+        let relations = parsed(&parts.relations, RelationshipsParser::default())?.relations;
+        let styles_parser = parsed(&parts.styles, StylesAppendParser::default())?;
         let needs = StyleNeeds::resolve(&styles_parser.number_formats, &styles_parser.cell_styles);
 
         let lower_name = sheet_name.to_ascii_lowercase();
@@ -100,55 +91,26 @@ impl AppendPlan {
             .iter()
             .find(|sheet| sheet.name.to_ascii_lowercase() == lower_name);
 
-        let mut patched_parts = Vec::new();
-        let (sheet_file, replaced_sheet) = if replace {
+        let (sheet_file, replaced_sheet, mut patched_parts) = if replace {
             let existing = existing.ok_or_else(|| {
                 invalid_input(format!(
                     "Sheet '{sheet_name}' not found in '{workbook_path}' (REPLACE)"
                 ))
             })?;
             let (file, part) = replaced_part(existing, &relations, sheet_name)?;
-            (file, Some(part))
+            (file, Some(part), Vec::new())
         } else {
             if existing.is_some() {
                 return Err(invalid_input(format!(
                     "Sheet '{sheet_name}' already exists in '{workbook_path}' (use REPLACE to overwrite)"
                 )));
             }
-            let sheet_id = next_sheet_id(&sheets);
-            let relation = next_relation(&relations);
             let file = free_sheet_file(&relations);
-            patched_parts.push((
-                CONTENT_TYPES_PATH,
-                insert_before_last(
-                    &content_types,
-                    "</Types>",
-                    &worksheet_content_type(&file),
-                    CONTENT_TYPES_PATH,
-                )?,
-            ));
-            patched_parts.push((
-                WORKBOOK_PATH,
-                insert_before_last(
-                    &workbook_xml,
-                    "</sheets>",
-                    &sheet_element(sheet_name, sheet_id, relation),
-                    WORKBOOK_PATH,
-                )?,
-            ));
-            patched_parts.push((
-                WORKBOOK_RELATIONS_PATH,
-                insert_before_last(
-                    &relations_xml,
-                    "</Relationships>",
-                    &worksheet_relation(relation, &file),
-                    WORKBOOK_RELATIONS_PATH,
-                )?,
-            ));
-            (file, None)
+            let patched = parts.with_new_sheet(&file, sheet_name, &sheets, &relations)?;
+            (file, None, patched)
         };
         if needs.changes_styles() {
-            patched_parts.push((STYLES_PATH, needs.patch(&styles_xml)?));
+            patched_parts.push((STYLES_PATH, needs.patch(&parts.styles)?));
         }
         Ok(AppendPlan {
             sheet_file,
@@ -204,6 +166,69 @@ impl AppendPlan {
 fn parsed<H: XmlHandler>(xml: &[u8], mut parser: H) -> Result<H> {
     XmlReader::new(xml, None).parse_all(&mut parser)?;
     Ok(parser)
+}
+
+struct RequiredParts {
+    content_types: Vec<u8>,
+    workbook: Vec<u8>,
+    relations: Vec<u8>,
+    styles: Vec<u8>,
+}
+
+impl RequiredParts {
+    fn read(workbook: &mut Archive) -> Result<RequiredParts> {
+        let mut required = |name: &str| {
+            workbook
+                .read_entry(name)?
+                .ok_or_else(|| io(format!("Required entry '{name}' not found in xlsx file")))
+        };
+        Ok(RequiredParts {
+            content_types: required(CONTENT_TYPES_PATH)?,
+            workbook: required(WORKBOOK_PATH)?,
+            relations: required(WORKBOOK_RELATIONS_PATH)?,
+            styles: required(STYLES_PATH)?,
+        })
+    }
+
+    fn with_new_sheet(
+        &self,
+        file: &str,
+        sheet_name: &str,
+        sheets: &[SheetEntry],
+        relations: &[Relation],
+    ) -> Result<Vec<(&'static str, Vec<u8>)>> {
+        let sheet_id = next_sheet_id(sheets);
+        let relation = next_relation(relations);
+        let insertions = [
+            (
+                CONTENT_TYPES_PATH,
+                &self.content_types,
+                "</Types>",
+                worksheet_content_type(file),
+            ),
+            (
+                WORKBOOK_PATH,
+                &self.workbook,
+                "</sheets>",
+                sheet_element(sheet_name, sheet_id, relation),
+            ),
+            (
+                WORKBOOK_RELATIONS_PATH,
+                &self.relations,
+                "</Relationships>",
+                worksheet_relation(relation, file),
+            ),
+        ];
+        insertions
+            .into_iter()
+            .map(|(path, xml, closing_tag, insertion)| {
+                Ok((
+                    path,
+                    insert_before_last(xml, closing_tag, &insertion, path)?,
+                ))
+            })
+            .collect()
+    }
 }
 
 fn replaced_part(

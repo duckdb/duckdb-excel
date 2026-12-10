@@ -67,6 +67,32 @@ impl<V: SheetVisitor> WorksheetParser<V> {
             visitor,
         }
     }
+
+    fn start_cell(&mut self, attributes: &Attributes<'_>) -> Result<()> {
+        self.state = State::Cell;
+        self.cell_data.clear();
+        let [cell_type, reference, style] = attributes.get(["t", "r", "s"])?;
+        self.cell_style = style.map_or(0, |style| parse_integer(&style) as u64);
+        self.cell_type =
+            cell_type.map_or(CellType::Number, |cell_type| CellType::from(&*cell_type));
+        let Some(reference) = reference else {
+            self.cell_pos.col = self.cell_pos.col.wrapping_add(1);
+            return Ok(());
+        };
+        let mut pos = CellPos::new(1, 1);
+        if pos.parse_prefix(reference.as_bytes()).is_none() {
+            return Err(invalid_input(format!(
+                "Invalid cell reference in sheet: {reference}"
+            )));
+        }
+        if pos.row != self.cell_pos.row {
+            return Err(invalid_input(
+                "Cell reference does not match row reference in sheet",
+            ));
+        }
+        self.cell_pos.col = pos.col;
+        Ok(())
+    }
 }
 
 /// The error of a cell whose text is longer than a cell may hold.
@@ -87,31 +113,7 @@ impl<V: SheetVisitor> XmlHandler for WorksheetParser<V> {
                 };
                 return Ok(self.visitor.begin_row(self.cell_pos.row));
             }
-            State::Row if name == "c" => {
-                self.state = State::Cell;
-                self.cell_data.clear();
-                let [cell_type, reference, style] = attributes.get(["t", "r", "s"])?;
-                self.cell_style = style.map_or(0, |style| parse_integer(&style) as u64);
-                self.cell_type =
-                    cell_type.map_or(CellType::Number, |cell_type| CellType::from(&*cell_type));
-                match reference {
-                    None => self.cell_pos.col = self.cell_pos.col.wrapping_add(1),
-                    Some(reference) => {
-                        let mut pos = CellPos::new(1, 1);
-                        if pos.parse_prefix(reference.as_bytes()).is_none() {
-                            return Err(invalid_input(format!(
-                                "Invalid cell reference in sheet: {reference}"
-                            )));
-                        }
-                        if pos.row != self.cell_pos.row {
-                            return Err(invalid_input(
-                                "Cell reference does not match row reference in sheet",
-                            ));
-                        }
-                        self.cell_pos.col = pos.col;
-                    }
-                }
-            }
+            State::Row if name == "c" => self.start_cell(attributes)?,
             State::Cell if name == "v" => {
                 self.state = State::V;
                 self.text_start = self.cell_data.len();

@@ -168,61 +168,15 @@ impl TextConverter {
         plan: &ConversionPlan,
         chunk: &DataChunk<'_>,
     ) -> Result<()> {
-        let system = self.date_system;
         self.texts.clear()?;
         if let Some(scratch) = self.scratch.as_mut() {
             scratch.clear()?;
         }
         for (column, conversion) in plan.conversions.iter().enumerate() {
             let source = chunk.get_vector_at::<Unknown>(column)?;
-            let last = match *conversion {
-                Conversion::Cast => {
-                    cast(context, source, self.texts.get_vector_at_mut(column)?)?;
-                    continue;
-                }
-                Conversion::Boolean { integer } => {
-                    cast(context, source, self.scratch()?.get_vector_at_mut(integer)?)?;
-                    integer
-                }
-                Conversion::Date { serial } => {
-                    let dates = source.cast_ref::<DateValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, date_serials(&dates, system))?;
-                    serial
-                }
-                Conversion::Time { serial } => {
-                    let times = source.cast_ref::<TimeValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, time_serials(&times))?;
-                    serial
-                }
-                Conversion::ZonedTime { time, serial } => {
-                    cast(context, source, self.scratch()?.get_vector_at_mut(time)?)?;
-                    let [times, serials] = self.scratch()?.get_vector_array_mut([time, serial])?;
-                    let times = times.cast::<TimeValue>()?;
-                    let times = times.reader()?;
-                    write_serials(serials.cast()?, time_serials(&times))?;
-                    serial
-                }
-                Conversion::Timestamp { serial } => {
-                    let timestamps = source.cast_ref::<TimestampValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, timestamp_serials(&timestamps, system))?;
-                    serial
-                }
-                Conversion::OtherTimestamp { timestamp, serial } => {
-                    cast(
-                        context,
-                        source,
-                        self.scratch()?.get_vector_at_mut(timestamp)?,
-                    )?;
-                    let [timestamps, serials] =
-                        self.scratch()?.get_vector_array_mut([timestamp, serial])?;
-                    let timestamps = timestamps.cast::<TimestampValue>()?;
-                    let timestamps = timestamps.reader()?;
-                    write_serials(serials.cast()?, timestamp_serials(&timestamps, system))?;
-                    serial
-                }
+            let Some(last) = self.fill_scratch(context, source, *conversion)? else {
+                cast(context, source, self.texts.get_vector_at_mut(column)?)?;
+                continue;
             };
             let text = self.texts.get_vector_at_mut(column)?;
             let Some(scratch) = self.scratch.as_ref() else {
@@ -238,6 +192,67 @@ impl TextConverter {
         (0..self.texts.col_count())
             .map(|column| self.texts.get_vector_at::<Varchar>(column)?.reader())
             .collect()
+    }
+
+    fn fill_scratch(
+        &mut self,
+        context: &Context,
+        source: &Vector<'_, Unknown>,
+        conversion: Conversion,
+    ) -> Result<Option<usize>> {
+        let system = self.date_system;
+        let last = match conversion {
+            Conversion::Cast => return Ok(None),
+            Conversion::Boolean { integer } => {
+                self.cast_to_scratch(context, source, integer)?;
+                integer
+            }
+            Conversion::Date { serial } => {
+                let dates = source.cast_ref::<DateValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, date_serials(&dates, system))?;
+                serial
+            }
+            Conversion::Time { serial } => {
+                let times = source.cast_ref::<TimeValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, time_serials(&times))?;
+                serial
+            }
+            Conversion::ZonedTime { time, serial } => {
+                self.cast_to_scratch(context, source, time)?;
+                let [times, serials] = self.scratch()?.get_vector_array_mut([time, serial])?;
+                let times = times.cast::<TimeValue>()?;
+                let times = times.reader()?;
+                write_serials(serials.cast()?, time_serials(&times))?;
+                serial
+            }
+            Conversion::Timestamp { serial } => {
+                let timestamps = source.cast_ref::<TimestampValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, timestamp_serials(&timestamps, system))?;
+                serial
+            }
+            Conversion::OtherTimestamp { timestamp, serial } => {
+                self.cast_to_scratch(context, source, timestamp)?;
+                let [timestamps, serials] =
+                    self.scratch()?.get_vector_array_mut([timestamp, serial])?;
+                let timestamps = timestamps.cast::<TimestampValue>()?;
+                let timestamps = timestamps.reader()?;
+                write_serials(serials.cast()?, timestamp_serials(&timestamps, system))?;
+                serial
+            }
+        };
+        Ok(Some(last))
+    }
+
+    fn cast_to_scratch(
+        &mut self,
+        context: &Context,
+        source: &Vector<'_, Unknown>,
+        index: usize,
+    ) -> Result<()> {
+        cast(context, source, self.scratch()?.get_vector_at_mut(index)?)
     }
 
     fn scratch(&mut self) -> Result<&mut DataChunk<'static>> {
