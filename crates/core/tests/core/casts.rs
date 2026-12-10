@@ -2,12 +2,8 @@
 
 use crate::support::{
     Workbook, connect, execute, execute_error, inline, number, numbered_rows, query, query_error,
-    row, shared, styled, typed,
+    row, shared, styled, typed, write_sheet,
 };
-
-fn write(name: &str, sheet_data: &str) -> crate::support::TempFile {
-    Workbook::new().sheet("S", sheet_data).write(name)
-}
 
 fn headed(rows: &[String]) -> String {
     let header = row(1, &[inline("A1", "a"), inline("B1", "b")]);
@@ -22,7 +18,7 @@ fn a_cell_that_does_not_convert_fails_the_scan() {
         row(3, &[number("A3", 3), inline("B3", "oops")]),
         row(4, &[inline("A4", "bad"), number("B4", 4)]),
     ]);
-    let book = write("cast_failure.xlsx", &sheet);
+    let book = write_sheet("cast_failure.xlsx", &sheet);
     let path = book.path();
     // Columns are converted one after the other, so the first column with a failure reports it.
     assert_eq!(
@@ -71,7 +67,7 @@ fn a_failure_in_a_later_batch_names_its_cell() {
         row(5001, &[inline("C5001", "late"), inline("D5001", "x")]),
     ]
     .concat();
-    let book = write("late_failure.xlsx", &sheet);
+    let book = write_sheet("late_failure.xlsx", &sheet);
     assert_eq!(
         query_error(
             &connection,
@@ -113,7 +109,7 @@ fn a_failure_is_reported_with_the_reason_of_its_cell() {
         row(4, &[inline("A4", "bad"), number("B4", 4)]),
         row(5, &[inline("A5", "worse"), inline("B5", "also bad")]),
     ]);
-    let book = write("own_reason.xlsx", &sheet);
+    let book = write_sheet("own_reason.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -169,7 +165,7 @@ fn the_reason_is_not_that_of_a_cell_in_another_column() {
         ),
     ]
     .concat();
-    let book = write("reason_by_column.xlsx", &sheet);
+    let book = write_sheet("reason_by_column.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -218,7 +214,7 @@ fn the_reason_is_not_that_of_a_cell_in_an_earlier_batch() {
         row(7001, &[inline("C7001", "late"), inline("D7001", "x")]),
     ]
     .concat();
-    let book = write("reason_by_batch.xlsx", &sheet);
+    let book = write_sheet("reason_by_batch.xlsx", &sheet);
     let path = book.path();
     for select in ["*", "count(*)", "label"] {
         assert_eq!(
@@ -305,7 +301,7 @@ fn numbers_with_a_date_style_are_serial_dates() {
             ],
         ),
     ];
-    let book = write("serials.xlsx", &format!("{header}{}", rows.concat()));
+    let book = write_sheet("serials.xlsx", &format!("{header}{}", rows.concat()));
     assert_eq!(
         query(
             &connection,
@@ -325,30 +321,8 @@ fn numbers_with_a_date_style_are_serial_dates() {
 #[test]
 fn serial_numbers_that_are_no_value_of_the_column_type_do_not_convert() {
     let connection = connect();
-    let header = row(
-        1,
-        &[inline("A1", "d"), inline("B1", "t"), inline("C1", "ts")],
-    );
-    let triple = |number: u32, serial: &str| {
-        row(
-            number,
-            &[
-                styled(&format!("A{number}"), serial, 1),
-                styled(&format!("B{number}"), serial, 2),
-                styled(&format!("C{number}"), serial, 3),
-            ],
-        )
-    };
-    let rows = [
-        triple(2, "44197.5"),
-        triple(3, "-1e9"),
-        triple(4, "1e300"),
-        triple(5, "nan"),
-        triple(6, "inf"),
-        triple(7, "3e9"),
-        triple(8, "44198.25"),
-    ];
-    let book = write("serial_range.xlsx", &format!("{header}{}", rows.concat()));
+    let serials = ["44197.5", "-1e9", "1e300", "nan", "inf", "3e9", "44198.25"];
+    let book = write_sheet("serial_range.xlsx", &temporal_sheet(&serials));
     let path = book.path();
     let failure = |range: &str| {
         query_error(
@@ -450,7 +424,7 @@ fn the_values_a_serial_number_becomes_are_ones_duckdb_accepts() {
         ),
     ]
     .concat();
-    let book = write("serial_ends.xlsx", &sheet);
+    let book = write_sheet("serial_ends.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query(
@@ -479,7 +453,7 @@ fn the_values_a_serial_number_becomes_are_ones_duckdb_accepts() {
             row(3, &[styled(cell, serial, style)]),
         ]
         .concat();
-        let book = write("serial_past_the_end.xlsx", &sheet);
+        let book = write_sheet("serial_past_the_end.xlsx", &sheet);
         let error = query_error(&connection, &format!("FROM read_xlsx('{}')", book.path()));
         assert_eq!(
             error,
@@ -523,7 +497,7 @@ fn serial_numbers_below_61_are_the_days_a_spreadsheet_shows() {
     let serials = [
         "1", "2", "31.25", "59", "59.75", "60", "60.5", "61", "0.5", "0", "-1.5", "45000",
     ];
-    let book = write("serials_below_61.xlsx", &temporal_sheet(&serials));
+    let book = write_sheet("serials_below_61.xlsx", &temporal_sheet(&serials));
     assert_eq!(
         query(&connection, &format!("FROM read_xlsx('{}')", book.path())),
         [
@@ -617,7 +591,7 @@ fn times_of_day_are_rounded_to_the_microsecond() {
         "59.99999998842593",
         "0.5242683912037037",
     ];
-    let book = write("serial_fractions.xlsx", &temporal_sheet(&serials));
+    let book = write_sheet("serial_fractions.xlsx", &temporal_sheet(&serials));
     assert_eq!(
         query(
             &connection,
@@ -685,7 +659,7 @@ fn infinite_numbers_in_date_columns_are_infinite_dates() {
             styled("C10", 0.75, 2),
         ],
     );
-    let book = write(
+    let book = write_sheet(
         "infinite_dates.xlsx",
         &format!("{header}{first}{rows}{last}"),
     );
@@ -723,7 +697,7 @@ fn infinite_numbers_in_date_columns_are_infinite_dates() {
         row(4, &[inline("A4", "infinite"), inline("B4", "-inf")]),
     ]
     .concat();
-    let book = write("not_infinite.xlsx", &sheet);
+    let book = write_sheet("not_infinite.xlsx", &sheet);
     let path = book.path();
     let failure = |range: &str| {
         query_error(
@@ -766,7 +740,7 @@ fn text_in_a_serial_date_column_is_a_failed_number() {
         row(3, &[inline("A3", "2021-01-02"), styled("B3", 44198, 3)]),
     ]
     .concat();
-    let book = write("text_in_dates.xlsx", &sheet);
+    let book = write_sheet("text_in_dates.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -795,7 +769,7 @@ fn cells_of_type_date_and_boolean_are_cast_from_their_text() {
         ),
         row(4, &[typed("A4", "d", ""), inline("B4", "maybe")]),
     ]);
-    let book = write("typed_cells.xlsx", &sheet);
+    let book = write_sheet("typed_cells.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -833,7 +807,7 @@ fn numbers_keep_their_precision() {
             )
         })
         .collect();
-    let book = write(
+    let book = write_sheet(
         "numbers.xlsx",
         &format!("{}{}", row(1, &[inline("A1", "n")]), rows.concat()),
     );
@@ -855,7 +829,7 @@ fn numbers_keep_their_precision() {
 #[test]
 fn many_text_and_number_columns_convert_side_by_side() {
     let connection = connect();
-    let book = write(
+    let book = write_sheet(
         "side_by_side.xlsx",
         &format!(
             "{}{}",
@@ -898,8 +872,8 @@ fn columns_a_query_does_not_ask_for_are_converted_too() {
         ]
         .concat()
     };
-    let text_for_a_day = write("unasked_columns.xlsx", &sheet(inline("B3", "soon")));
-    let serial_out_of_range = write("unasked_serials.xlsx", &sheet(styled("B3", 44198, 1)));
+    let text_for_a_day = write_sheet("unasked_columns.xlsx", &sheet(inline("B3", "soon")));
+    let serial_out_of_range = write_sheet("unasked_serials.xlsx", &sheet(styled("B3", 44198, 1)));
     for select in ["count(*)", "label", "day", "*"] {
         assert_eq!(
             query_error(

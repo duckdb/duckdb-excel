@@ -19,46 +19,13 @@ use crate::{
     xlsx::{
         archive::Archive,
         names::{normalize_column_name, trim_whitespace},
-        options::{NamedOptions, ReadOptions},
+        options::{NAMED_PARAMETERS, NamedOptions, ReadOptions, Setter},
         resolve::{ColumnType, resolve_sheet},
         scan::{ScanPlan, SheetSource, data_source},
     },
 };
 
 pub const FUNCTION_NAME: &str = "read_xlsx";
-
-/// Where a named parameter of `read_xlsx` goes once it has the type of its option.
-enum Setter {
-    Boolean(fn(&mut NamedOptions) -> &mut Option<bool>),
-    Varchar(fn(&mut NamedOptions) -> &mut Option<String>),
-}
-
-/// The named parameters in the order they are declared, which is the order `bind` gets them in.
-const NAMED_PARAMETERS: [(&str, Setter); 8] = [
-    ("header", Setter::Boolean(|options| &mut options.header)),
-    (
-        "all_varchar",
-        Setter::Boolean(|options| &mut options.all_varchar),
-    ),
-    (
-        "ignore_errors",
-        Setter::Boolean(|options| &mut options.ignore_errors),
-    ),
-    ("range", Setter::Varchar(|options| &mut options.range)),
-    ("sheet", Setter::Varchar(|options| &mut options.sheet)),
-    (
-        "stop_at_empty",
-        Setter::Boolean(|options| &mut options.stop_at_empty),
-    ),
-    (
-        "empty_as_varchar",
-        Setter::Boolean(|options| &mut options.empty_as_varchar),
-    ),
-    (
-        "normalize_names",
-        Setter::Boolean(|options| &mut options.normalize_names),
-    ),
-];
 
 fn sql_literal(value: &Value) -> Result<String> {
     let text = value.dbg_string()?;

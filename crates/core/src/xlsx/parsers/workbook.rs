@@ -23,12 +23,13 @@ const RELATIONSHIP_NAMESPACES: [&str; 2] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetEntry {
     pub name: String,
-    pub relation_id: String,
-    pub sheet_id: String,
+    pub(crate) relation_id: String,
+    pub(crate) sheet_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
+    #[default]
     Start,
     Workbook,
     Sheets,
@@ -45,7 +46,7 @@ struct Declaration {
 
 /// Collects the sheets of a workbook in the order the workbook shows them. A sheet needs a name and a
 /// relationship id, which is the `id` attribute in the relationships namespace or else the one written `r:id`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct WorkbookParser {
     state: State,
     is_for_append: bool,
@@ -53,28 +54,16 @@ pub struct WorkbookParser {
     declarations: Vec<Declaration>,
     relationship_prefixes: HashMap<String, bool>,
     pub sheets: Vec<SheetEntry>,
-    pub date_system: DateSystem,
+    pub(crate) date_system: DateSystem,
 }
 
 impl WorkbookParser {
-    pub fn new() -> WorkbookParser {
-        WorkbookParser {
-            state: State::Start,
-            is_for_append: false,
-            depth: 0,
-            declarations: Vec::new(),
-            relationship_prefixes: HashMap::new(),
-            sheets: Vec::new(),
-            date_system: DateSystem::Since1900,
-        }
-    }
-
     /// A parser for a workbook that gets a sheet added: the relationship id of a sheet must be written
     /// `r:id`, as the one of the new sheet is, and neither it nor the name may be empty.
-    pub fn for_append() -> WorkbookParser {
+    pub(crate) fn for_append() -> WorkbookParser {
         WorkbookParser {
             is_for_append: true,
-            ..WorkbookParser::new()
+            ..WorkbookParser::default()
         }
     }
 
@@ -108,12 +97,6 @@ impl WorkbookParser {
             .strip_suffix(":id")
             .and_then(|prefix| self.relationship_prefixes.get(prefix))
             .is_some_and(|is_relationships| *is_relationships)
-    }
-}
-
-impl Default for WorkbookParser {
-    fn default() -> Self {
-        WorkbookParser::new()
     }
 }
 
@@ -197,7 +180,7 @@ mod tests {
     }
 
     fn parse(xml: &str) -> Result<Vec<(String, String)>> {
-        parse_with(WorkbookParser::new(), xml)
+        parse_with(WorkbookParser::default(), xml)
     }
 
     fn pairs(sheets: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -344,7 +327,7 @@ mod tests {
     }
 
     fn date_system(workbook: &str) -> DateSystem {
-        let mut parser = WorkbookParser::new();
+        let mut parser = WorkbookParser::default();
         XmlReader::new(workbook.as_bytes(), None)
             .parse_all(&mut parser)
             .unwrap();

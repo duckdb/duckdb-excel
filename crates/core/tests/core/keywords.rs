@@ -1,7 +1,7 @@
 //! The keyword list that `normalize_names` uses.
 
 use crate::support::{connect, query};
-use excel_core::duckdb_compat::reserved_keywords;
+use excel_core::duckdb_compat::RESERVED_KEYWORDS;
 
 #[test]
 fn the_embedded_keywords_are_the_reserved_keywords_of_duckdb() {
@@ -11,7 +11,7 @@ fn the_embedded_keywords_are_the_reserved_keywords_of_duckdb() {
         "SELECT DISTINCT keyword_name FROM duckdb_keywords() \
          WHERE keyword_category IN ('reserved', 'type_function') ORDER BY keyword_name",
     );
-    assert_eq!(reserved_keywords(), keywords);
+    assert_eq!(RESERVED_KEYWORDS.as_slice(), keywords);
 }
 
 #[test]

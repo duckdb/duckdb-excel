@@ -1,12 +1,9 @@
 //! What `read_xlsx` makes of the first rows of a sheet: the range, the header, the column types and names.
 
 use crate::support::{
-    Workbook, connect, describe, inline, number, query, query_error, row, shared, styled, typed,
+    Workbook, connect, describe, inline, number, query, query_error, row, shared,
+    shared_without_index, shared_without_value, styled, typed, write_sheet,
 };
-
-fn write(name: &str, sheet_data: &str) -> crate::support::TempFile {
-    Workbook::new().sheet("S", sheet_data).write(name)
-}
 
 #[test]
 fn the_range_starts_at_the_first_row_with_content() {
@@ -36,7 +33,7 @@ fn the_range_starts_at_the_first_row_with_content() {
         row(6, &[number("C6", 4), number("D6", 5)]),
     ]
     .concat();
-    let book = write("range_sniffing.xlsx", &sheet);
+    let book = write_sheet("range_sniffing.xlsx", &sheet);
     let sql = format!("FROM read_xlsx('{}')", book.path());
     assert_eq!(describe(&connection, &sql), ["x DOUBLE", "y DOUBLE"]);
     assert_eq!(query(&connection, &sql), ["1.0|2.0", "4.0|5.0"]);
@@ -51,7 +48,7 @@ fn the_header_is_detected_forced_or_forbidden() {
         row(3, &[inline("A3", "b"), number("B3", 2)]),
     ]
     .concat();
-    let book = write("header_modes.xlsx", &sheet);
+    let book = write_sheet("header_modes.xlsx", &sheet);
     let path = book.path();
     let read = |arguments: &str| {
         let sql = format!("FROM read_xlsx('{path}'{arguments})");
@@ -93,7 +90,7 @@ fn a_first_row_with_cells_that_are_not_strings_is_not_a_header() {
             "{first_row}{}",
             row(2, &[inline("A2", "x"), inline("B2", "y")])
         );
-        let book = write(&format!("no_header_{name}.xlsx"), &sheet);
+        let book = write_sheet(&format!("no_header_{name}.xlsx"), &sheet);
         let columns = describe(&connection, &format!("FROM read_xlsx('{}')", book.path()));
         assert_eq!(columns[0], "A1 VARCHAR", "{name}");
         assert!(columns[1].starts_with("B1 "), "{name}");
@@ -108,7 +105,7 @@ fn an_empty_cell_ends_the_sniffed_range() {
         row(2, &[number("A2", 1), number("B2", 2), number("C2", 3)]),
     ]
     .concat();
-    let book = write("range_end.xlsx", &sheet);
+    let book = write_sheet("range_end.xlsx", &sheet);
     let sql = format!("FROM read_xlsx('{}')", book.path());
     assert_eq!(describe(&connection, &sql), ["a DOUBLE"]);
     assert_eq!(query(&connection, &sql), ["1.0"]);
@@ -172,7 +169,7 @@ fn column_types_come_from_the_first_row_of_data() {
         ),
     ]
     .concat();
-    let book = write("column_types.xlsx", &sheet);
+    let book = write_sheet("column_types.xlsx", &sheet);
     let sql = format!("FROM read_xlsx('{}')", book.path());
     assert_eq!(
         describe(&connection, &sql),
@@ -217,7 +214,7 @@ fn a_cell_of_an_unknown_type_cannot_give_a_column_its_type() {
         row(2, &[typed("A2", "zzz", "1")]),
     ]
     .concat();
-    let book = write("unknown_type.xlsx", &sheet);
+    let book = write_sheet("unknown_type.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -243,7 +240,7 @@ fn missing_cells_take_the_default_type() {
         row(2, &[number("A2", 1), number("C2", 3)]),
     ]
     .concat();
-    let book = write("default_type.xlsx", &sheet);
+    let book = write_sheet("default_type.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         describe(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -261,7 +258,7 @@ fn missing_cells_take_the_default_type() {
 #[test]
 fn a_header_without_data_makes_an_empty_table() {
     let connection = connect();
-    let book = write(
+    let book = write_sheet(
         "header_only.xlsx",
         &row(1, &[inline("A1", "a"), inline("B1", "b")]),
     );
@@ -281,7 +278,7 @@ fn a_header_without_data_makes_an_empty_table() {
 #[test]
 fn a_sheet_without_rows_cannot_be_read_without_a_range() {
     let connection = connect();
-    let book = write("empty_sheet.xlsx", "");
+    let book = write_sheet("empty_sheet.xlsx", "");
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -302,8 +299,8 @@ fn a_sheet_whose_rows_hold_nothing_is_like_one_without_rows() {
             3,
             &[
                 r#"<c r="A3" s="2"/>"#.to_owned(),
-                r#"<c r="B3" t="s"/>"#.to_owned(),
-                r#"<c r="C3" t="s"><v></v></c>"#.to_owned(),
+                shared_without_index("B3"),
+                shared_without_value("C3"),
                 inline("D3", ""),
             ],
         ),
@@ -426,8 +423,8 @@ fn a_header_cell_without_a_shared_string_has_an_empty_name() {
             1,
             &[
                 shared("A1", 1),
-                r#"<c r="B1" t="s"/>"#.to_owned(),
-                r#"<c r="C1" t="s"><v></v></c>"#.to_owned(),
+                shared_without_index("B1"),
+                shared_without_value("C1"),
             ],
         ),
         row(2, &[number("A2", 1), number("B2", 2), number("C2", 3)]),
@@ -479,7 +476,7 @@ fn column_names_are_trimmed_and_made_unique() {
         .chars()
         .map(|column| number(&format!("{column}2"), 1))
         .collect();
-    let book = write(
+    let book = write_sheet(
         "column_names.xlsx",
         &[row(1, &header), row(2, &values)].concat(),
     );
@@ -520,7 +517,7 @@ fn column_names_can_be_normalized() {
         .chars()
         .map(|column| number(&format!("{column}2"), 1))
         .collect();
-    let book = write(
+    let book = write_sheet(
         "normalized_names.xlsx",
         &[row(1, &header), row(2, &values)].concat(),
     );
@@ -562,7 +559,7 @@ fn cells_that_go_back_in_the_first_rows_are_rejected() {
         row(2, &[number("A2", 1), number("B2", 2)]),
     ]
     .concat();
-    let book = write("backwards_header.xlsx", &sheet);
+    let book = write_sheet("backwards_header.xlsx", &sheet);
     let error = query_error(
         &connection,
         &format!("FROM read_xlsx('{}', range = 'A1:B2')", book.path()),

@@ -18,14 +18,14 @@ use crate::{
     error::{binder, conversion, reraise},
     xlsx::{
         archive::Archive,
-        options::{NamedOptions, ReadOptions},
+        options::{NAMED_PARAMETERS, NamedOptions, ReadOptions, Setter, varchar_value},
         resolve::resolve_sheet,
         scan::ScanPlan,
         write::export::{WorkbookOutput, WritePlan},
     },
 };
 
-pub const FORMAT_NAME: &str = "xlsx";
+const FORMAT_NAME: &str = "xlsx";
 
 /// The copy function of the `xlsx` format.
 ///
@@ -75,39 +75,31 @@ fn boolean_option(context: &Context, name: &str, value: &Value) -> Result<bool> 
 }
 
 fn varchar_option(name: &str, value: &Value) -> Result<String> {
-    let not_varchar = || {
+    varchar_value(value, || {
         binder(format!(
             "'{}' option must be a single VARCHAR value",
             quoted(name)
         ))
-    };
-    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
-        return Err(not_varchar());
-    }
-    value.get()?.ok_or_else(not_varchar)
+    })
 }
 
 fn copy_from_options(context: &Context, bind_info: &CopyFromBindInfo) -> Result<NamedOptions> {
     let mut options = NamedOptions::default();
     for index in 0..bind_info.option_count()? {
         let (name, value) = bind_info.get_option(index)?;
-        let flag = match name.to_ascii_lowercase().as_str() {
-            "sheet" => {
-                options.sheet = Some(varchar_option(name, &value)?);
-                continue;
+        let lowercase = name.to_ascii_lowercase();
+        let setter = NAMED_PARAMETERS
+            .iter()
+            .find(|(known, _)| *known == lowercase && *known != "normalize_names");
+        match setter {
+            Some((_, Setter::Boolean(field))) => {
+                *field(&mut options) = Some(boolean_option(context, name, &value)?);
             }
-            "range" => {
-                options.range = Some(varchar_option(name, &value)?);
-                continue;
+            Some((_, Setter::Varchar(field))) => {
+                *field(&mut options) = Some(varchar_option(name, &value)?);
             }
-            "header" => &mut options.header,
-            "all_varchar" => &mut options.all_varchar,
-            "ignore_errors" => &mut options.ignore_errors,
-            "stop_at_empty" => &mut options.stop_at_empty,
-            "empty_as_varchar" => &mut options.empty_as_varchar,
-            _ => continue,
-        };
-        *flag = Some(boolean_option(context, name, &value)?);
+            None => {}
+        }
     }
     Ok(options)
 }

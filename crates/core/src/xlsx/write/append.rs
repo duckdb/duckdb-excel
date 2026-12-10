@@ -23,12 +23,13 @@ use crate::{
             styles_append::{NumberFormat, StylesAppendParser},
             workbook::{SheetEntry, WorkbookParser},
         },
+        parts::{
+            CONTENT_TYPES_PATH, STYLES_PATH, WORKBOOK_PATH, WORKBOOK_RELATIONS_PATH,
+            WORKSHEETS_DIRECTORY,
+        },
         serial::DateSystem,
         write::{
-            package::{
-                CONTENT_TYPES_PATH, STYLES_PATH, WORKBOOK_PATH, WORKBOOK_RELATIONS_PATH,
-                WORKSHEETS_DIRECTORY, sheet_element, worksheet_content_type, worksheet_relation,
-            },
+            package::{sheet_element, worksheet_content_type, worksheet_relation},
             sheet::CellStyles,
         },
         xml::{XmlHandler, XmlReader},
@@ -62,7 +63,7 @@ pub struct AppendPlan {
     /// The day the workbook counts its serial numbers from, which those of the sheet must count from too.
     pub date_system: DateSystem,
     /// The parts that replace those of the workbook, in the order they are written after the sheet.
-    pub patched_parts: Vec<(&'static str, Vec<u8>)>,
+    patched_parts: Vec<(&'static str, Vec<u8>)>,
     replaced_sheet: Option<String>,
 }
 
@@ -90,8 +91,8 @@ impl AppendPlan {
             date_system,
             ..
         } = parsed(&workbook_xml, WorkbookParser::for_append())?;
-        let relations = parsed(&relations_xml, RelationshipsParser::new())?.relations;
-        let styles_parser = parsed(&styles_xml, StylesAppendParser::new())?;
+        let relations = parsed(&relations_xml, RelationshipsParser::default())?.relations;
+        let styles_parser = parsed(&styles_xml, StylesAppendParser::default())?;
         let needs = StyleNeeds::resolve(&styles_parser.number_formats, &styles_parser.cell_styles);
 
         let lower_name = sheet_name.to_ascii_lowercase();
@@ -244,13 +245,13 @@ fn next_sheet_id(sheets: &[SheetEntry]) -> u64 {
         .wrapping_add(1)
 }
 
+fn plain_number(digits: &str) -> Option<u64> {
+    let is_number = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    is_number.then(|| parse_unsigned(digits))
+}
+
 fn relation_number(id: &str) -> u64 {
-    match id.strip_prefix("rId") {
-        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
-            parse_unsigned(digits)
-        }
-        _ => 0,
-    }
+    id.strip_prefix("rId").and_then(plain_number).unwrap_or(0)
 }
 
 fn next_relation(relations: &[Relation]) -> u64 {
@@ -268,9 +269,7 @@ fn free_sheet_file(relations: &[Relation]) -> String {
         .filter(|relation| relation.kind.ends_with("/worksheet"))
         .filter_map(|relation| {
             let file = relation.target.rsplit('/').next().unwrap_or_default();
-            let digits = file.strip_prefix("sheet")?.strip_suffix(".xml")?;
-            let is_number = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
-            is_number.then(|| parse_unsigned(digits))
+            plain_number(file.strip_prefix("sheet")?.strip_suffix(".xml")?)
         })
         .collect();
     let number = (1u64..).find(|number| !used.contains(number)).unwrap_or(0);

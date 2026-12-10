@@ -22,11 +22,13 @@ use crate::{
             workbook::WorkbookParser,
             worksheet::{MAX_EVENT_LEN, WorksheetParser},
         },
+        parts::{
+            CONTENT_TYPES_PATH, SHARED_STRINGS_PATH, STYLES_PATH, WORKBOOK_PATH,
+            WORKBOOK_RELATIONS_PATH,
+        },
         serial::DateSystem,
     },
 };
-
-pub const SHARED_STRINGS_PATH: &str = "xl/sharedStrings.xml";
 
 /// The type `read_xlsx` gives a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,15 +108,15 @@ fn sheet_not_found(sheet_path: &str) -> duckdb_neo::Error {
 }
 
 fn find_sheet(archive: &mut Archive, file_path: &str, sheet: &str) -> Result<(String, DateSystem)> {
-    if !archive.parse_entry("[Content_Types].xml", &mut ContentTypesParser::new())? {
+    if !archive.parse_entry(CONTENT_TYPES_PATH, &mut ContentTypesParser::default())? {
         return Err(binder("No [Content_Types].xml found in xlsx file"));
     }
-    let mut workbook = WorkbookParser::new();
-    if !archive.parse_entry("xl/workbook.xml", &mut workbook)? {
+    let mut workbook = WorkbookParser::default();
+    if !archive.parse_entry(WORKBOOK_PATH, &mut workbook)? {
         return Err(binder("No xl/workbook.xml found in xlsx file"));
     }
-    let mut relationships = RelationshipsParser::new();
-    if !archive.parse_entry("xl/_rels/workbook.xml.rels", &mut relationships)? {
+    let mut relationships = RelationshipsParser::default();
+    if !archive.parse_entry(WORKBOOK_RELATIONS_PATH, &mut relationships)? {
         return Err(binder("No xl/_rels/workbook.xml.rels found in xlsx file"));
     }
 
@@ -168,13 +170,13 @@ fn find_sheet(archive: &mut Archive, file_path: &str, sheet: &str) -> Result<(St
 }
 
 fn parse_cell_styles(archive: &mut Archive) -> Result<Vec<NumberKind>> {
-    let mut styles = StylesParser::new();
-    archive.parse_entry("xl/styles.xml", &mut styles)?;
+    let mut styles = StylesParser::default();
+    archive.parse_entry(STYLES_PATH, &mut styles)?;
     Ok(styles.cell_styles)
 }
 
 fn sniff_range(archive: &mut Archive, sheet_path: &str) -> Result<CellRange> {
-    let mut parser = WorksheetParser::new(RangeSniffer::new());
+    let mut parser = WorksheetParser::new(RangeSniffer::default());
     if !archive.parse_entry_with_limit(sheet_path, Some(MAX_EVENT_LEN), &mut parser)? {
         return Err(sheet_not_found(sheet_path));
     }
@@ -224,10 +226,8 @@ fn sniff_header(
                 .map(|col| {
                     let pos = CellPos::new(range.beg.row, col);
                     SniffedCell {
-                        cell_type: default_cell_type,
-                        pos,
                         data: pos.to_string(),
-                        style: 0,
+                        ..SniffedCell::empty(pos, default_cell_type)
                     }
                 })
                 .collect();
@@ -235,12 +235,7 @@ fn sniff_header(
         // A header without rows below it still makes a table; its columns get the type of an empty cell.
         column_cells = header_cells
             .iter()
-            .map(|cell| SniffedCell {
-                cell_type: default_cell_type,
-                pos: cell.pos,
-                data: String::new(),
-                style: 0,
-            })
+            .map(|cell| SniffedCell::empty(cell.pos, default_cell_type))
             .collect();
     }
     if header_cells.len() != column_cells.len() {

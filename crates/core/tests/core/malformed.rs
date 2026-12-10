@@ -1,8 +1,8 @@
 //! Broken workbooks give errors, never panics.
 
 use crate::support::{
-    CONTENT_TYPES, TempFile, Workbook, connect, inline, number, numbered_rows, query, query_error,
-    row, shared, try_query,
+    CONTENT_TYPES, TempFile, Workbook, archive_bytes_entries, connect, inline, number,
+    numbered_rows, query, query_error, row, shared, try_query,
 };
 use duckdb_neo::error::DuckDBError;
 
@@ -437,16 +437,10 @@ fn corrupted_parts_never_panic() {
             .sheet("S", &sheet_data)
             .shared_strings(&["name", "shared"])
     };
-    let mut pristine = excel_zip::ZipReader::new(std::io::Cursor::new(book().bytes())).unwrap();
-    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
-    for index in 0..pristine.entries().len() {
-        let name = pristine.entries()[index].name.clone();
-        let mut content = Vec::new();
-        pristine.open_entry(index).unwrap();
-        std::io::Read::read_to_end(&mut pristine, &mut content).unwrap();
-        pristine.close_entry().unwrap();
-        parts.push((name, content));
-    }
+    let parts: Vec<(String, Vec<u8>)> = archive_bytes_entries(&book().bytes())
+        .into_iter()
+        .map(|entry| (entry.name, entry.content))
+        .collect();
     let fragments: [&[u8]; 14] = [
         b"<",
         b">",

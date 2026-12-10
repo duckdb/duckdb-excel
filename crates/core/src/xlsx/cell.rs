@@ -96,7 +96,7 @@ impl CellRange {
         row >= self.beg.row && row < self.end.row
     }
 
-    pub fn contains_col(&self, col: u64) -> bool {
+    fn contains_col(&self, col: u64) -> bool {
         col >= self.beg.col && col < self.end.col
     }
 
@@ -142,15 +142,13 @@ impl CellType {
     }
 }
 
+/// The characters C's `isspace` takes for whitespace.
+pub const C_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\x0b', '\x0c', '\r'];
+
 /// Parses a decimal integer the way C's `strtol` does: leading whitespace and a sign are allowed, parsing stops at
 /// the first character that is not a digit, and values that do not fit are clamped.
 pub fn parse_integer(text: &str) -> i64 {
-    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    let (negative, digits) = match text.as_bytes() {
-        [b'-', digits @ ..] => (true, digits),
-        [b'+', digits @ ..] => (false, digits),
-        digits => (false, digits),
-    };
+    let (negative, digits) = split_sign(text);
     let mut value: i64 = 0;
     for digit in digits.iter().take_while(|byte| byte.is_ascii_digit()) {
         let digit = i64::from(digit - b'0');
@@ -172,12 +170,7 @@ pub fn parse_integer(text: &str) -> i64 {
 /// Parses a decimal integer the way C's `strtoul` does: as [`parse_integer`], but a value with a minus sign
 /// wraps around and one that does not fit is the largest there is.
 pub fn parse_unsigned(text: &str) -> u64 {
-    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    let (negative, digits) = match text.as_bytes() {
-        [b'-', digits @ ..] => (true, digits),
-        [b'+', digits @ ..] => (false, digits),
-        digits => (false, digits),
-    };
+    let (negative, digits) = split_sign(text);
     let mut value: u64 = 0;
     for digit in digits.iter().take_while(|byte| byte.is_ascii_digit()) {
         let next = value
@@ -192,6 +185,14 @@ pub fn parse_unsigned(text: &str) -> u64 {
         value.wrapping_neg()
     } else {
         value
+    }
+}
+
+fn split_sign(text: &str) -> (bool, &[u8]) {
+    match text.trim_start_matches(C_WHITESPACE).as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] => (false, digits),
+        digits => (false, digits),
     }
 }
 

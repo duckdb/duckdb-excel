@@ -32,7 +32,8 @@ use crate::{
             row_collector::{CellValue, RowBatch, RowReader},
             shared_strings::SharedStringsParser,
         },
-        resolve::{SHARED_STRINGS_PATH, SheetLayout},
+        parts::SHARED_STRINGS_PATH,
+        resolve::SheetLayout,
         serial::{DateSystem, SerialError, serial_to_date, serial_to_time, serial_to_timestamp},
         strings::StringTable,
     },
@@ -52,8 +53,8 @@ enum Conversion {
 
 /// A column the scan returns.
 #[derive(Debug)]
-pub struct ScanColumn {
-    pub logical_type: LogicalType,
+struct ScanColumn {
+    logical_type: LogicalType,
     conversion: Conversion,
 }
 
@@ -70,7 +71,7 @@ pub struct ScanPlan {
     fill_range: bool,
     ignore_errors: bool,
     date_system: DateSystem,
-    pub columns: Vec<ScanColumn>,
+    columns: Vec<ScanColumn>,
 }
 
 impl ScanPlan {
@@ -128,7 +129,7 @@ pub struct ScanProgress {
 
 impl ScanProgress {
     /// The part of the sheet that has been read, between 0 and 1.
-    pub fn fraction(&self) -> f64 {
+    fn fraction(&self) -> f64 {
         let position = self.position.load(Ordering::Relaxed) as f64;
         let length = self.length.load(Ordering::Relaxed) as f64;
         if position == 0.0 || length == 0.0 {
@@ -149,7 +150,7 @@ pub struct SheetScan {
 impl SheetScan {
     /// Opens the workbook, loads its shared strings and opens the sheet; `progress` is the state all workers
     /// of the scan share, as DuckDB hands it over.
-    pub fn open(
+    fn open(
         context: &Context,
         plan: &ScanPlan,
         progress: Option<&ScanProgress>,
@@ -182,7 +183,7 @@ impl SheetScan {
     }
 
     /// Writes the next rows of `scan` into `output`, as many as it holds; none when the sheet is exhausted.
-    pub fn exec(
+    fn exec(
         context: &Context,
         plan: &ScanPlan,
         scan: Option<&mut SheetScan>,
@@ -421,14 +422,17 @@ impl Emitter<'_> {
         vector.set_size(self.batch.len())?;
         let mut writer = vector.writer()?;
         for row in rows {
-            let text = match self.batch.cell(row, column) {
-                CellValue::Null => None,
-                CellValue::Text(text) => Some(text),
-                CellValue::Shared(index) => self.strings.get(index),
-            };
-            writer.set_option(row, text)?;
+            writer.set_option(row, self.cell_text(row, column))?;
         }
         Ok(())
+    }
+
+    fn cell_text(&self, row: usize, column: usize) -> Option<&str> {
+        match self.batch.cell(row, column) {
+            CellValue::Null => None,
+            CellValue::Text(text) => Some(text),
+            CellValue::Shared(index) => self.strings.get(index),
+        }
     }
 
     fn cast(
@@ -448,10 +452,8 @@ impl Emitter<'_> {
         let values = target.get_vector_at::<Unknown>(index)?;
         let is_null = values.reader()?;
         for row in 0..self.batch.len() {
-            let text = match self.batch.cell(row, column) {
-                CellValue::Null => continue,
-                CellValue::Text(text) => text,
-                CellValue::Shared(index) => self.strings.get(index).unwrap_or_default(),
+            let Some(text) = self.cell_text(row, column) else {
+                continue;
             };
             if !text.is_empty() && is_null.is_null(row)? {
                 // The failure of the batch may be that of another cell, so this one is cast on its own.

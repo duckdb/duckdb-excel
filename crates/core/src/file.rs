@@ -11,7 +11,7 @@ use duckdb_neo::{
 
 use crate::error::{self, reraise};
 
-fn to_io(error: Error) -> io::Error {
+fn to_reraised_io(error: Error) -> io::Error {
     error::to_io(reraise(error))
 }
 
@@ -44,7 +44,7 @@ impl FileReader {
 
 impl Read for FileReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.file.read_into(buffer).map_err(to_io)?;
+        let count = self.file.read_into(buffer).map_err(to_reraised_io)?;
         self.position += count as u64;
         Ok(count)
     }
@@ -54,7 +54,11 @@ impl Seek for FileReader {
     fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
         let position = match target {
             SeekFrom::Start(position) => Some(position),
-            SeekFrom::End(offset) => self.file.size().map_err(to_io)?.checked_add_signed(offset),
+            SeekFrom::End(offset) => self
+                .file
+                .size()
+                .map_err(to_reraised_io)?
+                .checked_add_signed(offset),
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
         };
         let position = position.and_then(|position| {
@@ -68,7 +72,7 @@ impl Seek for FileReader {
                 "cannot seek to a position outside the file",
             ));
         };
-        self.file.seek(index).map_err(to_io)?;
+        self.file.seek(index).map_err(to_reraised_io)?;
         self.position = position;
         Ok(position)
     }
@@ -98,7 +102,7 @@ impl FileWriter {
 
 impl Write for FileWriter {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.file.write(buffer).map_err(to_io)
+        self.file.write(buffer).map_err(to_reraised_io)
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -6,15 +6,15 @@ use std::io::{self, Write};
 
 use excel_zip::ZipWriter;
 
-use crate::xlsx::escape::escape_xml;
+use crate::xlsx::{
+    escape::escape_xml,
+    parts::{
+        CONTENT_TYPES_PATH, SHARED_STRINGS_PATH, STYLES_PATH, WORKBOOK_PATH,
+        WORKBOOK_RELATIONS_PATH,
+    },
+};
 
 pub const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-
-pub const CONTENT_TYPES_PATH: &str = "[Content_Types].xml";
-pub const WORKBOOK_PATH: &str = "xl/workbook.xml";
-pub const WORKBOOK_RELATIONS_PATH: &str = "xl/_rels/workbook.xml.rels";
-pub const STYLES_PATH: &str = "xl/styles.xml";
-pub const WORKSHEETS_DIRECTORY: &str = "xl/worksheets/";
 
 /// The file name of the sheet of a new workbook, and what its relationship and the sheet itself are numbered.
 pub const FIRST_SHEET_FILE: &str = "sheet1.xml";
@@ -206,7 +206,7 @@ pub fn write_workbook_parts<W: Write>(zip: &mut ZipWriter<W>, sheet_name: &str) 
         (WORKBOOK_PATH, &workbook),
         (WORKBOOK_RELATIONS_PATH, &workbook_relations),
         (STYLES_PATH, &[STYLES]),
-        ("xl/sharedStrings.xml", &[SHARED_STRINGS]),
+        (SHARED_STRINGS_PATH, &[SHARED_STRINGS]),
         ("docProps/app.xml", &[APP_PROPERTIES]),
         ("docProps/core.xml", &[CORE_PROPERTIES]),
     ];

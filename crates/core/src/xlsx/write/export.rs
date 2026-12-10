@@ -21,11 +21,13 @@ use crate::{
     xlsx::{
         archive::Archive,
         cell::MAX_CELL_ROWS,
+        options::varchar_value,
+        parts::WORKSHEETS_DIRECTORY,
         serial::DateSystem,
         write::{
             append::AppendPlan,
             convert::{ConversionPlan, TextConverter},
-            package::{FIRST_SHEET_FILE, WORKSHEETS_DIRECTORY, write_workbook_parts},
+            package::{FIRST_SHEET_FILE, write_workbook_parts},
             sheet::{CellKind, CellStyles, SheetWriter},
         },
     },
@@ -35,7 +37,7 @@ const DEFAULT_SHEET_NAME: &str = "Sheet1";
 
 /// What `MODE` makes of a workbook that already exists; without one, every mode writes a new workbook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteMode {
+enum WriteMode {
     /// The workbook is written anew.
     Create,
     /// The sheet is added to the sheets of the workbook.
@@ -156,11 +158,9 @@ fn header_option(context: &Context, value: &Value) -> Result<bool> {
 }
 
 fn sheet_option(value: &Value) -> Result<String> {
-    let not_a_string = || binder("Sheet name option must be a single string value");
-    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
-        return Err(not_a_string());
-    }
-    value.get()?.ok_or_else(not_a_string)
+    varchar_value(value, || {
+        binder("Sheet name option must be a single string value")
+    })
 }
 
 fn row_limit_option(context: &Context, value: &Value) -> Result<u64> {
@@ -174,12 +174,10 @@ fn row_limit_option(context: &Context, value: &Value) -> Result<u64> {
 }
 
 fn mode_option(value: &Value) -> Result<WriteMode> {
-    let not_a_string = || binder("MODE option must be a string ('create', 'append', or 'replace')");
-    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
-        return Err(not_a_string());
-    }
-    let mode: String = value.get()?.ok_or_else(not_a_string)?;
-    let mode = mode.to_ascii_lowercase();
+    let mode = varchar_value(value, || {
+        binder("MODE option must be a string ('create', 'append', or 'replace')")
+    })?
+    .to_ascii_lowercase();
     match mode.as_str() {
         "create" => Ok(WriteMode::Create),
         "append" => Ok(WriteMode::Append),

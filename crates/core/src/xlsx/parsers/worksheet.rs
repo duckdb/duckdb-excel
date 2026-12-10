@@ -69,7 +69,8 @@ impl<V: SheetVisitor> WorksheetParser<V> {
     }
 }
 
-fn cell_too_large() -> Error {
+/// The error of a cell whose text is longer than a cell may hold.
+pub fn cell_too_large() -> Error {
     invalid_input("XLSX: Cell data too large (is the file corrupted?)")
 }
 

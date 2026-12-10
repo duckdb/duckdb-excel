@@ -8,7 +8,7 @@ use crate::{
     error::invalid_input,
     xlsx::{
         cell::{CellPos, CellRange, CellType, parse_integer},
-        parsers::worksheet::{MAX_EVENT_LEN, SheetVisitor, WorksheetParser},
+        parsers::worksheet::{MAX_EVENT_LEN, SheetVisitor, WorksheetParser, cell_too_large},
         xml::{Flow, Parsed, XmlReader},
     },
 };
@@ -55,10 +55,6 @@ impl RowBatch {
         self.sheet_rows.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.sheet_rows.is_empty()
-    }
-
     /// The number of the sheet row that batch row `row` holds.
     pub fn sheet_row(&self, row: usize) -> Option<u64> {
         self.sheet_rows.get(row).copied()
@@ -78,7 +74,7 @@ impl RowBatch {
         }
     }
 
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.slots.clear();
         self.text.clear();
         self.sheet_rows.clear();
@@ -240,8 +236,7 @@ impl SheetVisitor for RowCollector {
             self.set_null_between(pos.col, pos.col.wrapping_add(1));
         } else {
             let start = self.batch.text.len();
-            let len = u32::try_from(data.len())
-                .map_err(|_| invalid_input("XLSX: Cell data too large (is the file corrupted?)"))?;
+            let len = u32::try_from(data.len()).map_err(|_| cell_too_large())?;
             self.batch.text.push_str(data);
             self.set_value(pos.col, Slot::Text { start, len });
             self.is_row_empty &= data.is_empty();
@@ -315,16 +310,10 @@ impl<R: Read> RowReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::range;
     use duckdb_neo::error::DuckDBError;
 
     const BATCH_ROWS: usize = 4;
-
-    fn range(beg_row: u64, beg_col: u64, end_row: u64, end_col: u64) -> CellRange {
-        CellRange {
-            beg: CellPos::new(beg_row, beg_col),
-            end: CellPos::new(end_row, end_col),
-        }
-    }
 
     fn batch_rows(batch: &RowBatch, width: usize) -> Vec<String> {
         (0..batch.len())
@@ -353,7 +342,7 @@ mod tests {
         let mut batches = Vec::new();
         loop {
             reader.read_batch(BATCH_ROWS)?;
-            if reader.batch().is_empty() {
+            if reader.batch().len() == 0 {
                 return Ok(batches);
             }
             batches.push(batch_rows(reader.batch(), width));

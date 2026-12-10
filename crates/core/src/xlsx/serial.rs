@@ -180,6 +180,7 @@ pub fn time_micros_to_serial(micros: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sequence;
     use DateSystem::{Since1900, Since1904};
 
     const DAY: i64 = MICROS_PER_DAY;
@@ -469,16 +470,6 @@ mod tests {
         assert_eq!(serial_to_time(2.0), Ok(0));
         assert_eq!(serial_to_time(1.0_f64.next_up()), Ok(0));
         assert_eq!(serial_to_time(1.0_f64.next_down()), Ok(0));
-    }
-
-    /// Numbers that look random and are the same in every run.
-    fn sequence(mut state: u64) -> impl FnMut() -> u64 {
-        move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        }
     }
 
     #[test]

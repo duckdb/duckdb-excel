@@ -8,8 +8,9 @@ use crate::xlsx::{
     xml::Flow,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
+    #[default]
     Empty,
     Found,
     Ended,
@@ -17,7 +18,7 @@ enum State {
 
 /// Looks for the first row that has a cell with content. The range starts at that row and spans the columns
 /// from the first cell with content to the last one before an empty cell; it is open at the bottom.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RangeSniffer {
     state: State,
     beg_col: u64,
@@ -26,15 +27,6 @@ pub struct RangeSniffer {
 }
 
 impl RangeSniffer {
-    pub fn new() -> RangeSniffer {
-        RangeSniffer {
-            state: State::Empty,
-            beg_col: 0,
-            end_col: 0,
-            beg_row: 0,
-        }
-    }
-
     /// The range found, or `None` when no row has content.
     pub fn range(&self) -> Option<CellRange> {
         if self.beg_row == 0 {
@@ -44,12 +36,6 @@ impl RangeSniffer {
             beg: CellPos::new(self.beg_row, self.beg_col),
             end: CellPos::new(u64::MAX, self.end_col.wrapping_add(1)),
         })
-    }
-}
-
-impl Default for RangeSniffer {
-    fn default() -> Self {
-        RangeSniffer::new()
     }
 }
 
@@ -90,7 +76,7 @@ mod tests {
 
     fn sniff(sheet_data: &str) -> Option<CellRange> {
         let xml = format!("<worksheet><sheetData>{sheet_data}</sheetData></worksheet>");
-        let mut parser = WorksheetParser::new(RangeSniffer::new());
+        let mut parser = WorksheetParser::new(RangeSniffer::default());
         XmlReader::new(xml.as_bytes(), None)
             .parse_all(&mut parser)
             .unwrap();

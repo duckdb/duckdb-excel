@@ -20,7 +20,10 @@ use quick_xml::{
 
 use crate::{
     error,
-    xlsx::encoding::{Declared, Encoding, MalformedText, Transcoder},
+    xlsx::{
+        encoding::{Declared, Encoding, MalformedText, Transcoder, is_xml_whitespace, read_some},
+        escape::entity_text,
+    },
 };
 
 const SOURCE_BUFFER_LEN: usize = 32 * 1024;
@@ -48,7 +51,7 @@ impl Flow {
 
 /// Why [`XmlReader::parse`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Parsed {
+pub(crate) enum Parsed {
     Paused,
     /// The handler stopped the reader or the document ended.
     Done,
@@ -92,7 +95,10 @@ impl<'a> Attributes<'a> {
 
     /// The values of the attributes called `names`, unescaped and with whitespace normalized.
     /// Fails when any attribute of the tag is malformed, whether it was asked for or not.
-    pub fn get<const N: usize>(&self, names: [&str; N]) -> Result<[Option<Cow<'a, str>>; N]> {
+    pub(crate) fn get<const N: usize>(
+        &self,
+        names: [&str; N],
+    ) -> Result<[Option<Cow<'a, str>>; N]> {
         if let Some(values) = self.get_plain(names) {
             self.checked.set(true);
             return Ok(values);
@@ -107,7 +113,7 @@ impl<'a> Attributes<'a> {
     }
 
     /// Every attribute of the tag in the order they are written, with its value as [`Self::get`] returns it.
-    pub fn all(&self) -> Result<Vec<(&'a str, Cow<'a, str>)>> {
+    pub(crate) fn all(&self) -> Result<Vec<(&'a str, Cow<'a, str>)>> {
         let mut attributes = Vec::new();
         self.for_each(|name, value| attributes.push((name, value)))?;
         Ok(attributes)
@@ -331,15 +337,6 @@ impl<R: Read> Source<R> {
     }
 }
 
-fn read_some<R: Read>(source: &mut R, target: &mut [u8]) -> io::Result<usize> {
-    loop {
-        match source.read(target) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            result => return Ok(result?.min(target.len())),
-        }
-    }
-}
-
 impl<R: Read> BufRead for Source<R> {
     #[inline]
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
@@ -408,13 +405,13 @@ impl<R: Read> XmlReader<R> {
     }
 
     /// The number of bytes taken from the source so far.
-    pub fn bytes_read(&self) -> u64 {
+    pub(crate) fn bytes_read(&self) -> u64 {
         self.reader.get_ref().source_bytes_read()
     }
 
     /// Feeds `handler` until it pauses or stops the reader, or until the document ends.
     /// After an error the reader is done.
-    pub fn parse<H: XmlHandler>(&mut self, handler: &mut H) -> Result<Parsed> {
+    pub(crate) fn parse<H: XmlHandler>(&mut self, handler: &mut H) -> Result<Parsed> {
         if self.done {
             return Ok(Parsed::Done);
         }
@@ -633,10 +630,6 @@ fn local_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn is_xml_whitespace(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
-}
-
 fn has_unusual_byte(bytes: &[u8]) -> bool {
     bytes
         .iter()
@@ -671,14 +664,7 @@ fn resolve_reference<'a>(
     utf8: &'a mut [u8; 4],
 ) -> std::result::Result<&'a str, String> {
     let Some(number) = reference.strip_prefix('#') else {
-        return match reference {
-            "lt" => Ok("<"),
-            "gt" => Ok(">"),
-            "amp" => Ok("&"),
-            "apos" => Ok("'"),
-            "quot" => Ok("\""),
-            _ => Err(format!("undefined entity '&{reference};'")),
-        };
+        return entity_text(reference).ok_or_else(|| format!("undefined entity '&{reference};'"));
     };
     let code = match number.strip_prefix('x') {
         Some(hex) if hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
@@ -703,6 +689,7 @@ fn resolve_reference<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::utf16;
     use duckdb_neo::error::DuckDBError;
 
     /// Writes down what it is shown and does what `flow` says after each element.
@@ -1139,18 +1126,6 @@ mod tests {
             .collect();
         assert!(parse(&format!("<r{many}/>")).is_ok());
         assert!(parse(&format!("<r{many} a39=\"again\"/>")).is_err());
-    }
-
-    fn utf16(text: &str, is_big_endian: bool) -> Vec<u8> {
-        text.encode_utf16()
-            .flat_map(|unit| {
-                if is_big_endian {
-                    unit.to_be_bytes()
-                } else {
-                    unit.to_le_bytes()
-                }
-            })
-            .collect()
     }
 
     fn latin1(text: &str) -> Vec<u8> {

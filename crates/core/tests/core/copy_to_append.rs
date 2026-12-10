@@ -4,9 +4,9 @@
 use std::{io::Write, path::Path};
 
 use crate::support::{
-    CONTENT_TYPES, StoredEntry, TempDir, Workbook, archive_entries, connect, execute,
-    execute_error, inline, number, produced_fixtures, query, row, sheet_rows, styled, try_query,
-    utf16, workbook_part,
+    CONTENT_TYPES, StoredEntry, TempDir, Workbook, archive_entries, connect, copy, copy_error,
+    inline, number, produced_fixtures, query, row, sheet_rows, styled, try_query, utf16,
+    workbook_part,
 };
 use duckdb_neo::{Result, connection::Connection};
 use excel_core::xlsx::{
@@ -35,20 +35,6 @@ const PATCHED_PARTS: [&str; 4] = [
     "xl/styles.xml",
 ];
 
-fn copy(connection: &Connection, rows: &str, path: &str, options: &str) {
-    execute(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    );
-}
-
-fn copy_error(connection: &Connection, rows: &str, path: &str, options: &str) -> String {
-    execute_error(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    )
-}
-
 fn read_sheet(connection: &Connection, path: &str, sheet: &str) -> Vec<String> {
     let sheet = sheet.replace('\'', "''");
     query(
@@ -71,7 +57,7 @@ fn sheet_names(path: &str) -> Vec<String> {
         .into_iter()
         .rfind(|entry| entry.name == "xl/workbook.xml")
         .expect("a workbook part");
-    let mut parser = WorkbookParser::new();
+    let mut parser = WorkbookParser::default();
     XmlReader::new(workbook.content.as_slice(), None)
         .parse_all(&mut parser)
         .expect("a well-formed workbook part");

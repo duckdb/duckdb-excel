@@ -37,10 +37,6 @@ impl StringTable {
     pub fn len(&self) -> usize {
         self.ends.len()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.ends.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -51,7 +47,7 @@ mod tests {
     fn strings_come_back_by_index() {
         let mut table = StringTable::new();
         table.reserve(usize::MAX);
-        assert!(table.is_empty());
+        assert_eq!(table.len(), 0);
         for string in ["first", "", "żółw", "first"] {
             table.push(string);
         }

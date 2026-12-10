@@ -2,7 +2,7 @@
 //! hand-written XML parts.
 
 use std::{
-    io::{Read, Write},
+    io::{Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
@@ -90,6 +90,22 @@ pub fn execute(connection: &Connection, sql: &str) {
     connection
         .execute(sql, Parameters::None)
         .unwrap_or_else(|error| panic!("{sql}\nfailed: {error}"));
+}
+
+/// Copies the rows of the query `rows` into the workbook at `path`; `options` follow `FORMAT xlsx`.
+pub fn copy(connection: &Connection, rows: &str, path: &str, options: &str) {
+    execute(
+        connection,
+        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
+    );
+}
+
+/// The error of a [`copy`] that must fail.
+pub fn copy_error(connection: &Connection, rows: &str, path: &str, options: &str) -> String {
+    execute_error(
+        connection,
+        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
+    )
 }
 
 /// A fixture of the SQL tests, e.g. `basic.xlsx` or `gdal/test.xlsx`.
@@ -219,7 +235,16 @@ pub struct StoredEntry {
 /// The entries of the archive at `path` in the order of its directory; every entry must match its checksum.
 pub fn archive_entries(path: &str) -> Vec<StoredEntry> {
     let file = std::fs::File::open(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let mut zip = ZipReader::new(file).unwrap_or_else(|error| panic!("{path}: {error}"));
+    stored_entries(file, path)
+}
+
+/// The entries of the archive `bytes`, as [`archive_entries`] gives those of a file.
+pub fn archive_bytes_entries(bytes: &[u8]) -> Vec<StoredEntry> {
+    stored_entries(Cursor::new(bytes), "the archive")
+}
+
+fn stored_entries(source: impl Read + Seek, what: &str) -> Vec<StoredEntry> {
+    let mut zip = ZipReader::new(source).unwrap_or_else(|error| panic!("{what}: {error}"));
     let entries = zip.entries().to_vec();
     entries
         .into_iter()
@@ -429,6 +454,20 @@ impl Workbook {
     }
 }
 
+/// Writes a workbook with the one sheet `S`, which holds `sheet_data`, to a temporary file.
+pub fn write_sheet(name: &str, sheet_data: &str) -> TempFile {
+    Workbook::new().sheet("S", sheet_data).write(name)
+}
+
+/// The text of the part `content`, which must be in UTF-8, without its XML declaration.
+pub fn without_declaration(content: &[u8]) -> &str {
+    let text = std::str::from_utf8(content).expect("a part in UTF-8");
+    match text.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").expect("the end of the declaration").1,
+        None => text,
+    }
+}
+
 /// `text` in UTF-16, with a byte order mark when `with_mark`.
 pub fn utf16(text: &str, is_big_endian: bool, with_mark: bool) -> Vec<u8> {
     let mark = if with_mark { "\u{feff}" } else { "" };
@@ -485,6 +524,16 @@ pub fn inline(reference: &str, text: &str) -> String {
 /// A cell that refers to a shared string.
 pub fn shared(reference: &str, index: usize) -> String {
     format!(r#"<c r="{reference}" t="s"><v>{index}</v></c>"#)
+}
+
+/// A shared-string cell without a `v` element.
+pub fn shared_without_index(reference: &str) -> String {
+    format!(r#"<c r="{reference}" t="s"/>"#)
+}
+
+/// A shared-string cell whose `v` element is empty.
+pub fn shared_without_value(reference: &str) -> String {
+    format!(r#"<c r="{reference}" t="s"><v></v></c>"#)
 }
 
 /// A cell of type `cell_type` with `value` as its `v` element.

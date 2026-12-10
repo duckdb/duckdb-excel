@@ -1,28 +1,9 @@
 //! `COPY ... TO 'file.xlsx' (FORMAT xlsx)` into a new workbook.
 
 use crate::support::{
-    TempDir, connect, describe, execute, execute_error, query, sheet_rows, workbook_part,
-    workbook_parts,
+    TempDir, connect, copy, copy_error, describe, execute, execute_error, query, sheet_rows,
+    workbook_part, workbook_parts,
 };
-
-fn copy(connection: &duckdb_neo::connection::Connection, rows: &str, path: &str, options: &str) {
-    execute(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    );
-}
-
-fn copy_error(
-    connection: &duckdb_neo::connection::Connection,
-    rows: &str,
-    path: &str,
-    options: &str,
-) -> String {
-    execute_error(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    )
-}
 
 #[test]
 fn a_workbook_without_options_has_one_sheet_without_a_header() {

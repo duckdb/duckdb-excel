@@ -21,6 +21,18 @@ pub struct SniffedCell {
     pub style: u64,
 }
 
+impl SniffedCell {
+    /// A cell without text or style, as a row has where it leaves a cell out.
+    pub fn empty(pos: CellPos, cell_type: CellType) -> SniffedCell {
+        SniffedCell {
+            cell_type,
+            pos,
+            data: String::new(),
+            style: 0,
+        }
+    }
+}
+
 /// Reads the first row of the range and, when that row is the header, the row after it.
 ///
 /// Both rows come out with one cell per column of the range: cells a row leaves out are empty cells of the
@@ -61,12 +73,10 @@ impl HeaderSniffer {
 
     fn pad_until(&mut self, row: u64, end_col: u64) {
         for col in self.last_col.wrapping_add(1)..end_col {
-            self.column_cells.push(SniffedCell {
-                cell_type: self.default_cell_type,
-                pos: CellPos::new(row, col),
-                data: String::new(),
-                style: 0,
-            });
+            self.column_cells.push(SniffedCell::empty(
+                CellPos::new(row, col),
+                self.default_cell_type,
+            ));
         }
     }
 
@@ -148,6 +158,7 @@ impl SheetVisitor for HeaderSniffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::range;
     use crate::xlsx::{parsers::worksheet::WorksheetParser, xml::XmlReader};
 
     const SHEET: &str = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>name</t></is></c><c r="C1" t="s"><v>1</v></c></row>
@@ -167,13 +178,6 @@ mod tests {
             .parse_all(&mut parser)
             .unwrap();
         parser.visitor
-    }
-
-    fn range(beg_row: u64, beg_col: u64, end_row: u64, end_col: u64) -> CellRange {
-        CellRange {
-            beg: CellPos::new(beg_row, beg_col),
-            end: CellPos::new(end_row, end_col),
-        }
     }
 
     fn texts(cells: &[SniffedCell]) -> Vec<String> {

@@ -15,33 +15,19 @@ pub struct Relation {
     pub target: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
+    #[default]
     Start,
     Relationships,
     Relationship,
 }
 
 /// Collects the relationships of a part in document order.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RelationshipsParser {
     state: State,
     pub relations: Vec<Relation>,
-}
-
-impl RelationshipsParser {
-    pub fn new() -> RelationshipsParser {
-        RelationshipsParser {
-            state: State::Start,
-            relations: Vec::new(),
-        }
-    }
-}
-
-impl Default for RelationshipsParser {
-    fn default() -> Self {
-        RelationshipsParser::new()
-    }
 }
 
 impl XmlHandler for RelationshipsParser {
@@ -83,7 +69,7 @@ mod tests {
     use duckdb_neo::error::DuckDBError;
 
     fn parse(xml: &str) -> Result<Vec<Relation>> {
-        let mut parser = RelationshipsParser::new();
+        let mut parser = RelationshipsParser::default();
         XmlReader::new(xml.as_bytes(), None).parse_all(&mut parser)?;
         Ok(parser.relations)
     }
