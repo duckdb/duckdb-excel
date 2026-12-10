@@ -2,7 +2,9 @@
 
 use std::io::ErrorKind;
 
-use crate::support::{RawArchive, RawEntry, end_records, kind, noise, open, read_archive, rows};
+use crate::support::{
+    RawArchive, RawEntry, end_records, kind, noise, open, read_archive, read_entry, rows,
+};
 
 fn zip64_entries() -> Vec<RawEntry> {
     let mut entries = vec![
@@ -85,7 +87,7 @@ fn zip64_with_more_entries_than_the_classic_count() {
     assert_eq!(reader.entries().len(), 66_000);
     assert_eq!(reader.find("e65999"), Some(65_999));
     assert_eq!(
-        crate::support::read_entry(&mut reader, 65_999, 8).unwrap(),
+        read_entry(&mut reader, 65_999, 8).unwrap(),
         [65_999u32 as u8]
     );
 }
@@ -129,8 +131,7 @@ fn zip64_locator_pointing_nowhere() {
 #[test]
 fn zip64_entry_count_that_disagrees_with_the_directory() {
     let entry = RawEntry::stored("a.txt", b"abc");
-    let mut archive = entry.local_header();
-    archive.extend_from_slice(&entry.data);
+    let mut archive = entry.local_record();
     let offset = archive.len() as u64;
     let directory = entry.central_header(0);
     archive.extend_from_slice(&directory);

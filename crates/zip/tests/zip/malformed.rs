@@ -260,8 +260,7 @@ fn entry_data_outside_the_file() {
 #[test]
 fn entry_header_outside_the_file_or_elsewhere() {
     let entry = RawEntry::stored("a.txt", b"abcdefgh");
-    let mut body = entry.local_header();
-    body.extend_from_slice(&entry.data);
+    let body = entry.local_record();
     let directory_offset = body.len() as u64;
     for header_offset in [
         1,
@@ -296,8 +295,7 @@ fn entry_header_outside_the_file_or_elsewhere() {
 #[test]
 fn directory_outside_the_file() {
     let entry = RawEntry::stored("a.txt", b"abcdefgh");
-    let mut body = entry.local_header();
-    body.extend_from_slice(&entry.data);
+    let mut body = entry.local_record();
     let directory = entry.central_header(0);
     let (len, offset) = (directory.len() as u64, body.len() as u64);
     body.extend_from_slice(&directory);
@@ -396,8 +394,8 @@ fn file_that_ends_while_an_entry_is_read() {
                 position: 0,
                 reads_left,
             };
-            let result = excel_zip::ZipReader::new(file)
-                .and_then(|mut reader| read_entry(&mut reader, index, 8192));
+            let result =
+                ZipReader::new(file).and_then(|mut reader| read_entry(&mut reader, index, 8192));
             assert_eq!(
                 kind(result),
                 ErrorKind::InvalidData,
@@ -465,17 +463,11 @@ fn entry_count_that_disagrees_with_the_directory() {
 
 #[test]
 fn directory_followed_by_something_else() {
-    let entries = vec![
+    let (body, directory) = RawArchive::of(vec![
         RawEntry::stored("a.txt", b"a"),
         RawEntry::stored("b.txt", b"b"),
-    ];
-    let mut body = Vec::new();
-    let mut directory = Vec::new();
-    for entry in &entries {
-        directory.extend_from_slice(&entry.central_header(body.len() as u64));
-        body.extend_from_slice(&entry.local_header());
-        body.extend_from_slice(&entry.data);
-    }
+    ])
+    .body_and_directory();
     let offset = body.len() as u64;
     let digital_signature = b"PK\x05\x05\x04\x00sign";
     for trailer in [&digital_signature[..], &[0; 100], &[0; 3]] {

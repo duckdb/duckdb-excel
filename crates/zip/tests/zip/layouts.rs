@@ -149,8 +149,7 @@ fn stray_bytes_after_the_end_record() {
 #[test]
 fn directory_shorter_than_the_end_record_says() {
     let entry = RawEntry::stored("a.txt", b"abc");
-    let mut archive = entry.local_header();
-    archive.extend_from_slice(&entry.data);
+    let mut archive = entry.local_record();
     let offset = archive.len() as u64;
     archive.extend_from_slice(&entry.central_header(0));
     archive.extend_from_slice(&end_records(1, 1 << 31, offset, false, b""));

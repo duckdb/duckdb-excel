@@ -7,8 +7,8 @@ use flate2::{Decompress, FlushDecompress, Status};
 use crate::ZipEntry;
 use crate::directory::{Record, read_directory};
 use crate::format::{
-    FLAGS_ENCRYPTED, Fields, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED,
-    METHOD_STORED, invalid, misuse, unsupported,
+    Fields, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, METHOD_STORED, invalid,
+    misuse, unsupported,
 };
 
 const BUFFER_LEN: usize = 64 * 1024;
@@ -87,9 +87,7 @@ impl<R: Read + Seek> ZipReader<R> {
         }
         let (entry, record) = self.stored_entry(index)?;
         let name = &entry.name;
-        if record.flags & FLAGS_ENCRYPTED != 0 {
-            return Err(unsupported(format!("ZIP entry '{name}' is encrypted")));
-        }
+        record.refuse_encrypted(name)?;
         let deflated = match record.method {
             METHOD_STORED if entry.compressed_size == entry.uncompressed_size => false,
             METHOD_STORED => {

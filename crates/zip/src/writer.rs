@@ -7,9 +7,10 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 
 use crate::ZipReader;
 use crate::format::{
-    CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_SIGNATURE, END_SIGNATURE, FLAG_DATA_DESCRIPTOR,
-    FLAG_UTF8, FLAGS_DEFLATE_OPTIONS, FLAGS_ENCRYPTED, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED,
-    ZIP64_MARKER_32, misuse, put_u16, put_u32, unsupported,
+    CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_SIGNATURE, END_LEN, END_SIGNATURE,
+    FLAG_DATA_DESCRIPTOR, FLAG_UTF8, FLAGS_DEFLATE_OPTIONS, LOCAL_HEADER_LEN,
+    LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, ZIP64_MARKER_32, misuse, put_u16, put_u32,
+    unsupported,
 };
 
 const OUTPUT_BUFFER_LEN: usize = 64 * 1024;
@@ -155,12 +156,7 @@ impl<W: Write> ZipWriter<W> {
     ) -> io::Result<()> {
         self.ensure_intact()?;
         let (entry, record) = source.stored_entry(index)?;
-        if record.flags & FLAGS_ENCRYPTED != 0 {
-            return Err(unsupported(format!(
-                "ZIP entry '{}' is encrypted",
-                entry.name
-            )));
-        }
+        record.refuse_encrypted(&entry.name)?;
         let name = record.raw_name.as_deref().unwrap_or(entry.name.as_bytes());
         let offset = self.next_entry_offset(name)?;
         let too_large = || entry_too_large(&entry.name);
@@ -198,7 +194,7 @@ impl<W: Write> ZipWriter<W> {
         let directory_len =
             classic(self.central_directory.len() as u64).ok_or_else(archive_too_large)?;
         self.output.emit(&self.central_directory)?;
-        let mut end = Vec::with_capacity(22);
+        let mut end = Vec::with_capacity(END_LEN);
         put_u32(&mut end, END_SIGNATURE);
         put_u16(&mut end, 0);
         put_u16(&mut end, 0);
@@ -363,7 +359,7 @@ impl Header {
     }
 
     fn local(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(30 + self.name.len());
+        let mut out = Vec::with_capacity(LOCAL_HEADER_LEN + self.name.len());
         put_u32(&mut out, LOCAL_HEADER_SIGNATURE);
         self.append_common(&mut out);
         put_u16(&mut out, 0);

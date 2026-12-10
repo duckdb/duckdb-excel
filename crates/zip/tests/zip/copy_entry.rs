@@ -8,8 +8,8 @@ use excel_zip::{ZipReader, ZipWriter};
 use crate::fixtures::fixture_paths;
 use crate::support::{
     Central, FLAG_DATA_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_UTF8, METHOD_DEFLATED, METHOD_STORED,
-    RawArchive, RawEntry, Sparse, central_directory, end_records, kind, noise, open, read_archive,
-    read_entry, rows, write_archive,
+    RawArchive, RawEntry, Sparse, Watched, central_directory, crc32, end_records, kind, noise,
+    open, read_archive, read_entry, rows, write_archive,
 };
 
 fn copy_all(source: &[u8]) -> Vec<u8> {
@@ -101,7 +101,7 @@ fn keeps_method_time_and_attributes() {
         method: METHOD_DEFLATED,
         dos_time: 0x6000,
         dos_date: 0x5A21,
-        crc32: crc32fast::hash(content),
+        crc32: crc32(content),
         compressed_size: compressed_size as u32,
         uncompressed_size: content.len() as u32,
         extra_len: 0,
@@ -365,11 +365,7 @@ fn refuses_to_grow_beyond_4_gib() {
 fn source_file_may_return_short_reads() {
     let sheet = rows(300_000);
     let source = write_archive(&[("sheet.xml", &sheet), ("tail.txt", b"tail")]);
-    let mut reader = ZipReader::new(crate::support::Watched::trickling(
-        Cursor::new(&source),
-        1000,
-    ))
-    .unwrap();
+    let mut reader = ZipReader::new(Watched::trickling(Cursor::new(&source), 1000)).unwrap();
     let mut writer = ZipWriter::new(Vec::new());
     writer.copy_entry(&mut reader, 0).unwrap();
     writer.copy_entry(&mut reader, 1).unwrap();

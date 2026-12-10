@@ -17,9 +17,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::ZipEntry;
 use crate::format::{
-    CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, END_LEN, END_SIGNATURE, Fields, MAX_COMMENT_LEN,
-    ZIP64_END_LEN, ZIP64_END_SIGNATURE, ZIP64_EXTRA_ID, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIGNATURE,
-    ZIP64_MARKER_32, invalid, unsupported,
+    CENTRAL_HEADER_LEN, CENTRAL_HEADER_SIGNATURE, END_LEN, END_SIGNATURE, FLAGS_ENCRYPTED, Fields,
+    MAX_COMMENT_LEN, ZIP64_END_LEN, ZIP64_END_SIGNATURE, ZIP64_EXTRA_ID, ZIP64_LOCATOR_LEN,
+    ZIP64_LOCATOR_SIGNATURE, ZIP64_MARKER_32, invalid, unsupported,
 };
 
 /// What the central directory says about an entry beyond the public [`ZipEntry`] fields.
@@ -38,6 +38,16 @@ pub(crate) struct Record {
     pub(crate) internal_attributes: u16,
     pub(crate) external_attributes: u32,
     pub(crate) raw_name: Option<Box<[u8]>>,
+}
+
+impl Record {
+    /// Fails for an encrypted entry, whose data can be neither read nor copied.
+    pub(crate) fn refuse_encrypted(&self, name: &str) -> io::Result<()> {
+        if self.flags & FLAGS_ENCRYPTED != 0 {
+            return Err(unsupported(format!("ZIP entry '{name}' is encrypted")));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
