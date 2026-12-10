@@ -69,6 +69,13 @@ struct Section {
 }
 
 impl Section {
+    fn scanned(scanner: &mut FormatScanner, count: u16) -> Section {
+        Section {
+            info: scanner.info(),
+            symbols: scanner.take_symbols(count),
+        }
+    }
+
     fn kind(&self, index: usize) -> SymbolKind {
         self.symbols
             .get(index)
@@ -393,15 +400,14 @@ impl NumberFormat {
                             text::insert_byte(&mut format, usize::from(position), b';')?;
                             position = position.wrapping_add(1);
                         }
-                        let info = scanner.info();
-                        let symbols = scanner.take_symbols(count);
+                        let section = Section::scanned(&mut scanner, count);
                         if index == 0 {
-                            format_type = info.format_type;
-                        } else if index < 3 && info.format_type != format_type {
+                            format_type = section.info.format_type;
+                        } else if index < 3 && section.info.format_type != format_type {
                             format_type = FormatType::Defined;
                         }
-                        if let Some(section) = sections.get_mut(index) {
-                            *section = Section { symbols, info };
+                        if let Some(slot) = sections.get_mut(index) {
+                            *slot = section;
                         }
                     } else {
                         failed = true;
@@ -444,9 +450,8 @@ impl NumberFormat {
             if let Some(general) = general {
                 let mut text = Keyword::General.spelling().to_vec();
                 if scanner.scan(&mut text)? == 0 && scanner.result_count() != 0 {
-                    let info = scanner.info();
-                    let symbols = scanner.take_symbols(scanner.result_count());
-                    sections[general] = Section { symbols, info };
+                    let count = scanner.result_count();
+                    sections[general] = Section::scanned(&mut scanner, count);
                 }
             }
         }
@@ -555,6 +560,19 @@ fn standard(number: f64) -> Result<Text, FormatError> {
         return Err(FormatError);
     }
     Ok(text)
+}
+
+fn insert_keyword(
+    digits: &mut Text,
+    at: usize,
+    keyword: Keyword,
+    number: f64,
+) -> Result<(), FormatError> {
+    match keyword {
+        Keyword::BankSymbol => text::insert(digits, at, locale::CURRENCY_BANK_SYMBOL),
+        Keyword::General => text::insert(digits, at, &general(number)?),
+        _ => Ok(()),
+    }
 }
 
 fn general(number: f64) -> Result<Text, FormatError> {
@@ -762,14 +780,17 @@ fn date_output(section: &Section, number: f64) -> Result<Text, FormatError> {
     Ok(output)
 }
 
+fn split_sign(number: f64, signed: bool) -> (f64, bool) {
+    if number < 0.0 {
+        (-number, signed)
+    } else {
+        (number, false)
+    }
+}
+
 fn time_output(section: &Section, number: f64, signed: bool) -> Result<Text, FormatError> {
     let info = &section.info;
-    let mut number = number;
-    let mut negative = false;
-    if number < 0.0 {
-        number = -number;
-        negative = signed;
-    }
+    let (mut number, mut negative) = split_sign(number, signed);
     if info.thousand {
         if number > 1.0e10 {
             return Ok(locale::ERROR_STRING.to_vec());
@@ -935,11 +956,8 @@ fn fill_with_thousands(
                     }
                 }
             }
-            SymbolKind::Keyword(Keyword::BankSymbol) => {
-                text::insert(digits, usize::from(position), locale::CURRENCY_BANK_SYMBOL)?;
-            }
-            SymbolKind::Keyword(Keyword::General) => {
-                text::insert(digits, usize::from(position), &general(number)?)?;
+            SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
+                insert_keyword(digits, usize::from(position), keyword, number)?;
             }
             _ => {}
         }
@@ -1005,11 +1023,8 @@ fn number_fill(
                     }
                 }
             }
-            SymbolKind::Keyword(Keyword::BankSymbol) => {
-                text::insert(digits, usize::from(*position), locale::CURRENCY_BANK_SYMBOL)?;
-            }
-            SymbolKind::Keyword(Keyword::General) => {
-                text::insert(digits, usize::from(*position), &general(number)?)?;
+            SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
+                insert_keyword(digits, usize::from(*position), keyword, number)?;
             }
             _ => text::insert(digits, usize::from(*position), symbol)?,
         }
@@ -1020,12 +1035,7 @@ fn number_fill(
 
 fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, FormatError> {
     let info = &section.info;
-    let mut number = number;
-    let mut negative = false;
-    if number < 0.0 {
-        negative = signed;
-        number = -number;
-    }
+    let (mut number, mut negative) = split_sign(number, signed);
     if info.format_type == FormatType::Percent {
         if number < 1.7e306 {
             number *= 100.0;
@@ -1122,11 +1132,8 @@ fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, F
                         }
                     }
                 }
-                SymbolKind::Keyword(Keyword::BankSymbol) => {
-                    text::insert(&mut digits, at, locale::CURRENCY_BANK_SYMBOL)?;
-                }
-                SymbolKind::Keyword(Keyword::General) => {
-                    text::insert(&mut digits, at, &general(number)?)?;
+                SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
+                    insert_keyword(&mut digits, at, keyword, number)?;
                 }
                 _ => {}
             }
@@ -1321,12 +1328,7 @@ fn decimal_fraction(
 
 fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text, FormatError> {
     let info = &section.info;
-    let mut number = number;
-    let mut negative = false;
-    if number < 0.0 {
-        negative = signed;
-        number = -number;
-    }
+    let (mut number, negative) = split_sign(number, signed);
     let mut whole = number.floor();
     number -= whole;
     if whole > MAX_U32 || info.count_exp > 9 {
@@ -1452,12 +1454,7 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
 
 fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Text, FormatError> {
     let info = &section.info;
-    let mut number = number;
-    let mut negative = false;
-    if number < 0.0 {
-        negative = signed;
-        number = -number;
-    }
+    let (number, negative) = split_sign(number, signed);
     let significant = i32::from(info.count_pre) + i32::from(info.count_post);
     let mut mantissa = double_to_string(number, Notation::Exponential, significant - 1, false);
     let mut exponent = Text::new();

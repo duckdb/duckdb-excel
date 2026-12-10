@@ -13,7 +13,7 @@
 use crate::FormatError;
 use crate::locale;
 use crate::math::pow;
-use crate::text::Text;
+use crate::text::{self, Text};
 
 const MAX_STRINGS: usize = 20;
 const MAX_INPUT_LENGTH: usize = 308;
@@ -83,10 +83,6 @@ struct InputScan {
     may_be_iso8601: Option<bool>,
 }
 
-fn is_digit(byte: u8) -> bool {
-    byte.is_ascii_digit()
-}
-
 fn contains_at(text: &[u8], position: usize, what: &[u8]) -> bool {
     !what.is_empty()
         && text
@@ -127,7 +123,7 @@ fn skip_decimal_separator(text: &[u8], position: &mut usize) -> bool {
     }
 }
 
-fn skip_exponent_sign(text: &[u8], position: &mut usize) -> i32 {
+fn skip_sign(text: &[u8], position: &mut usize) -> i32 {
     match text.get(*position) {
         Some(b'+') => {
             *position += 1;
@@ -180,12 +176,7 @@ fn to_int(digits: &[u8]) -> Result<i32, FormatError> {
     if digits.is_empty() {
         return Err(FormatError);
     }
-    digits.iter().try_fold(0i32, |value, &digit| {
-        value
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(i32::from(digit - b'0')))
-            .ok_or(FormatError)
-    })
+    text::parse_decimal(digits)
 }
 
 fn string_to_double(text: &[u8]) -> f64 {
@@ -294,11 +285,11 @@ impl InputScan {
         let mut position = 0;
         while position < text.len() && self.strings.len() < MAX_STRINGS {
             let start = position;
-            let number = text.get(position).is_some_and(|&byte| is_digit(byte));
+            let number = text.get(position).is_some_and(u8::is_ascii_digit);
             // A NUL ends a run without being consumed, so the table fills up with empty strings.
             while text
                 .get(position)
-                .is_some_and(|&byte| byte != 0 && is_digit(byte) == number)
+                .is_some_and(|&byte| byte != 0 && byte.is_ascii_digit() == number)
             {
                 position += 1;
             }
@@ -319,22 +310,12 @@ impl InputScan {
     }
 
     fn sign_at(&mut self, text: &[u8], position: &mut usize) -> i32 {
-        match text.get(*position) {
-            Some(b'+') => {
-                *position += 1;
-                1
-            }
-            Some(b'(') => {
-                self.open_parenthesis = true;
-                *position += 1;
-                -1
-            }
-            Some(b'-') => {
-                *position += 1;
-                -1
-            }
-            _ => 0,
+        if text.get(*position) == Some(&b'(') {
+            self.open_parenthesis = true;
+            *position += 1;
+            return -1;
         }
+        skip_sign(text, position)
     }
 
     fn skip_thousand_separator(
@@ -523,7 +504,7 @@ impl InputScan {
             {
                 self.decimal_position = DecimalPosition::End;
             }
-            self.exponent_sign = skip_exponent_sign(text, &mut position);
+            self.exponent_sign = skip_sign(text, &mut position);
             skip_blanks(text, &mut position);
         }
 
@@ -983,7 +964,7 @@ fn skip_thousands(text: &[u8], position: &mut usize, symbol: &mut Text) -> bool 
     while let Some(&byte) = text.get(here).filter(|&&byte| byte != 0) {
         match group_digits {
             None if byte == locale::THOUSAND_SEPARATOR => group_digits = Some(0),
-            Some(count) if is_digit(byte) => {
+            Some(count) if byte.is_ascii_digit() => {
                 symbol.push(byte);
                 group_digits = Some(count + 1).filter(|&count| count < 3);
                 found |= group_digits.is_none();

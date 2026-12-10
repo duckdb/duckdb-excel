@@ -7,6 +7,18 @@ use crate::FormatError;
 
 pub(crate) type Text = Vec<u8>;
 
+/// The decimal number `digits` stands for, each byte taken as a digit; an error when it does not fit an `i32`.
+pub(crate) fn parse_decimal(digits: &[u8]) -> Result<i32, FormatError> {
+    digits
+        .iter()
+        .try_fold(0i32, |value, &digit| {
+            value
+                .checked_mul(10)?
+                .checked_add(i32::from(digit.wrapping_sub(b'0')))
+        })
+        .ok_or(FormatError)
+}
+
 pub(crate) fn at(text: &[u8], position: usize) -> Result<u8, FormatError> {
     text.get(position).copied().ok_or(FormatError)
 }

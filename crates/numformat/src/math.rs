@@ -37,7 +37,7 @@ pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
     black_box(base).powf(exponent)
 }
 
-pub(crate) fn pow10(exponent: i32) -> f64 {
+fn pow10(exponent: i32) -> f64 {
     let table = if exponent < 0 {
         &NEGATIVE_POWERS_OF_TEN
     } else {
@@ -50,7 +50,7 @@ pub(crate) fn pow10(exponent: i32) -> f64 {
     }
 }
 
-pub(crate) fn to_i32(value: f64) -> i32 {
+fn to_i32(value: f64) -> i32 {
     if value > -2147483649.0 && value < 2147483648.0 {
         value as i32
     } else {
@@ -74,7 +74,7 @@ pub(crate) fn to_u64(value: f64) -> u64 {
     }
 }
 
-pub(crate) fn decimal_exponent(value: f64) -> i32 {
+fn decimal_exponent(value: f64) -> i32 {
     to_i32(value.log10().floor())
 }
 

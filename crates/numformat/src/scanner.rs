@@ -388,16 +388,14 @@ impl FormatScanner {
     }
 
     fn reset(&mut self) {
-        self.symbols.clear();
-        self.result_count = 0;
-        self.info = ScanInfo::UNSCANNED;
-        self.exponent_position = 0;
-        self.blank_position = 0;
-        self.decimal_position = 0;
-        self.has_exponent = false;
-        self.has_fraction = false;
-        self.has_blank = false;
-        self.has_decimal_separator = false;
+        // `divide` sets the currency flag for the scan before it resets the rest.
+        let mut symbols = std::mem::take(&mut self.symbols);
+        symbols.clear();
+        *self = FormatScanner {
+            symbols,
+            has_currency: self.has_currency,
+            ..FormatScanner::new()
+        };
     }
 
     fn divide(&mut self, format: &[u8]) -> Result<u16, FormatError> {
@@ -806,14 +804,7 @@ impl FormatScanner {
                         counter = counter.wrapping_add(1);
                         index += 1;
                     }
-                    self.info.exp_val = digits
-                        .iter()
-                        .try_fold(0i32, |value, &digit| {
-                            value
-                                .checked_mul(10)?
-                                .checked_add(i32::from(digit.wrapping_sub(b'0')))
-                        })
-                        .ok_or(FormatError)? as u32;
+                    self.info.exp_val = text::parse_decimal(&digits)? as u32;
                 }
                 _ => {
                     self.advance(position, index);
@@ -914,7 +905,7 @@ impl FormatScanner {
         let is_fraction = format_type == FormatType::Fraction;
         let here = self.first(*index)?;
         match here {
-            b'#' | b'0' | b'?' => {
+            _ if is_digit_placeholder(here) => {
                 if self.info.thousand_count > 0 {
                     return Ok(true);
                 }
