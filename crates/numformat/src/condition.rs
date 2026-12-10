@@ -65,7 +65,8 @@ pub(crate) fn parse_limit(text: &[u8]) -> Result<Option<f64>, FormatError> {
 /// `numbers` holds the indices into `strings` of the digit runs, `grouped_number` the index of a
 /// digit run that absorbed following `,ddd` groups (0 if none). `month` is negative for an
 /// abbreviated name, `time_position` the one-based index of the first string with a time
-/// separator, and `open_parenthesis` is set while a `(` waits for its `)`.
+/// separator, and `open_parenthesis` is set while a `(` waits for its `)`. `next_string` and
+/// `next_number` are the string and the digit run the recognition has reached.
 struct InputScan {
     strings: Vec<Text>,
     is_number: [bool; MAX_STRINGS],
@@ -81,6 +82,8 @@ struct InputScan {
     thousand_count: usize,
     scanned_type: InputType,
     may_be_iso8601: Option<bool>,
+    next_string: usize,
+    next_number: usize,
 }
 
 fn contains_at(text: &[u8], position: usize, what: &[u8]) -> bool {
@@ -90,86 +93,133 @@ fn contains_at(text: &[u8], position: usize, what: &[u8]) -> bool {
             .is_some_and(|rest| rest.starts_with(what))
 }
 
-fn skip_char(byte: u8, text: &[u8], position: &mut usize) -> bool {
-    if text.get(*position) == Some(&byte) {
-        *position += 1;
-        true
-    } else {
-        false
-    }
+struct Cursor<'a> {
+    text: &'a [u8],
+    position: usize,
 }
 
-fn skip_blanks(text: &[u8], position: &mut usize) {
-    while text.get(*position) == Some(&b' ') {
-        *position += 1;
+impl<'a> Cursor<'a> {
+    fn new(text: &'a [u8]) -> Cursor<'a> {
+        Cursor { text, position: 0 }
     }
-}
 
-fn skip_string(what: &[u8], text: &[u8], position: &mut usize) -> bool {
-    if contains_at(text, *position, what) {
-        *position += what.len();
-        true
-    } else {
-        false
+    fn at_end(&self) -> bool {
+        self.position >= self.text.len()
     }
-}
 
-fn skip_decimal_separator(text: &[u8], position: &mut usize) -> bool {
-    if *position < text.len() && text[*position..] == [locale::DECIMAL_SEPARATOR] {
-        *position += 1;
-        true
-    } else {
-        false
+    fn peek(&self) -> Option<u8> {
+        self.text.get(self.position).copied()
     }
-}
 
-fn skip_sign(text: &[u8], position: &mut usize) -> i32 {
-    match text.get(*position) {
-        Some(b'+') => {
-            *position += 1;
-            1
+    fn skip_char(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.position += 1;
+            true
+        } else {
+            false
         }
-        Some(b'-') => {
-            *position += 1;
-            -1
-        }
-        _ => 0,
     }
-}
 
-fn skip_date_separator(text: &[u8], position: &mut usize) -> bool {
-    skip_char(locale::DATE_SEPARATOR, text, position)
-        || skip_char(b'.', text, position)
-        || skip_char(b'-', text, position)
-}
+    fn skip_blanks(&mut self) {
+        while self.peek() == Some(b' ') {
+            self.position += 1;
+        }
+    }
 
-fn skip_name(names: &[locale::Name], text: &[u8], position: &mut usize) -> i32 {
-    let rest = text.get(*position..).unwrap_or_default();
-    for (index, name) in names.iter().enumerate() {
-        let number = index as i32 + 1;
-        for (candidate, result) in [(name.full, number), (name.abbreviation, -number)] {
-            let matches = rest
-                .get(..candidate.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(candidate.as_bytes()));
-            if matches {
-                *position += candidate.len();
-                return result;
+    fn skip_string(&mut self, what: &[u8]) -> bool {
+        if contains_at(self.text, self.position, what) {
+            self.position += what.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_decimal_separator(&mut self) -> bool {
+        if self.position < self.text.len()
+            && self.text[self.position..] == [locale::DECIMAL_SEPARATOR]
+        {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_sign(&mut self) -> i32 {
+        match self.peek() {
+            Some(b'+') => {
+                self.position += 1;
+                1
+            }
+            Some(b'-') => {
+                self.position += 1;
+                -1
+            }
+            _ => 0,
+        }
+    }
+
+    fn skip_date_separator(&mut self) -> bool {
+        self.skip_char(locale::DATE_SEPARATOR) || self.skip_char(b'.') || self.skip_char(b'-')
+    }
+
+    fn skip_name(&mut self, names: &[locale::Name]) -> i32 {
+        let rest = self.text.get(self.position..).unwrap_or_default();
+        for (index, name) in names.iter().enumerate() {
+            let number = index as i32 + 1;
+            for (candidate, result) in [(name.full, number), (name.abbreviation, -number)] {
+                let matches = rest
+                    .get(..candidate.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(candidate.as_bytes()));
+                if matches {
+                    self.position += candidate.len();
+                    return result;
+                }
             }
         }
+        0
     }
-    0
-}
 
-fn skip_month(text: &[u8], position: &mut usize) -> i32 {
-    skip_name(&locale::MONTHS, text, position)
-}
+    fn skip_month(&mut self) -> i32 {
+        self.skip_name(&locale::MONTHS)
+    }
 
-fn skip_currency(text: &[u8], position: &mut usize) -> bool {
-    skip_char(locale::CURRENCY_SYMBOL, text, position)
-}
+    fn skip_currency(&mut self) -> bool {
+        self.skip_char(locale::CURRENCY_SYMBOL)
+    }
 
-fn skip_am_pm(text: &[u8], position: &mut usize) -> bool {
-    skip_string(locale::TIME_AM, text, position) || skip_string(locale::TIME_PM, text, position)
+    fn skip_am_pm(&mut self) -> bool {
+        self.skip_string(locale::TIME_AM) || self.skip_string(locale::TIME_PM)
+    }
+
+    fn skip_thousands(&mut self, symbol: &mut Text) -> bool {
+        let mut found = false;
+        let mut here = self.position;
+        let mut group_digits = None;
+        while let Some(&byte) = self.text.get(here).filter(|&&byte| byte != 0) {
+            match group_digits {
+                None if byte == locale::THOUSAND_SEPARATOR => group_digits = Some(0),
+                Some(count) if byte.is_ascii_digit() => {
+                    symbol.push(byte);
+                    group_digits = Some(count + 1).filter(|&count| count < 3);
+                    found |= group_digits.is_none();
+                }
+                _ => {
+                    self.position = here;
+                    return found;
+                }
+            }
+            here += 1;
+        }
+        // Only a group cut short by the end of the input is put back.
+        if let Some(count) = group_digits {
+            symbol.truncate(symbol.len() - count);
+            here -= count + 1;
+        }
+        self.position = here;
+        found
+    }
 }
 
 fn to_int(digits: &[u8]) -> Result<i32, FormatError> {
@@ -268,6 +318,8 @@ impl InputScan {
             thousand_count: 0,
             scanned_type: InputType::Undefined,
             may_be_iso8601: None,
+            next_string: 0,
+            next_number: 0,
         }
     }
 
@@ -282,25 +334,25 @@ impl InputScan {
     }
 
     fn divide(&mut self, text: &[u8]) {
-        let mut position = 0;
-        while position < text.len() && self.strings.len() < MAX_STRINGS {
-            let start = position;
-            let number = text.get(position).is_some_and(u8::is_ascii_digit);
+        let mut cursor = Cursor::new(text);
+        while !cursor.at_end() && self.strings.len() < MAX_STRINGS {
+            let start = cursor.position;
+            let number = cursor.peek().is_some_and(|byte| byte.is_ascii_digit());
             // A NUL ends a run without being consumed, so the table fills up with empty strings.
-            while text
-                .get(position)
-                .is_some_and(|&byte| byte != 0 && byte.is_ascii_digit() == number)
+            while cursor
+                .peek()
+                .is_some_and(|byte| byte != 0 && byte.is_ascii_digit() == number)
             {
-                position += 1;
+                cursor.position += 1;
             }
             let index = self.strings.len();
-            let mut symbol = text[start..position].to_vec();
+            let mut symbol = text[start..cursor.position].to_vec();
             if number {
                 self.is_number[index] = true;
                 self.numbers.push(index);
                 if index >= MAX_STRINGS - 7
                     && self.grouped_number == 0
-                    && skip_thousands(text, &mut position, &mut symbol)
+                    && cursor.skip_thousands(&mut symbol)
                 {
                     self.grouped_number = index;
                 }
@@ -309,29 +361,23 @@ impl InputScan {
         }
     }
 
-    fn sign_at(&mut self, text: &[u8], position: &mut usize) -> i32 {
-        if text.get(*position) == Some(&b'(') {
+    fn sign_at(&mut self, cursor: &mut Cursor<'_>) -> i32 {
+        if cursor.skip_char(b'(') {
             self.open_parenthesis = true;
-            *position += 1;
             return -1;
         }
-        skip_sign(text, position)
+        cursor.skip_sign()
     }
 
-    fn skip_thousand_separator(
-        &self,
-        text: &[u8],
-        position: &mut usize,
-        string_index: usize,
-    ) -> bool {
-        if text != [locale::THOUSAND_SEPARATOR]
+    fn skip_thousand_separator(&self, cursor: &mut Cursor<'_>, string_index: usize) -> bool {
+        if cursor.text != [locale::THOUSAND_SEPARATOR]
             || string_index + 1 >= self.strings.len()
             || !self.is_number[string_index + 1]
         {
             return false;
         }
         if self.string(string_index + 1).len() == 3 || self.grouped_number == string_index + 1 {
-            *position += 1;
+            cursor.position += 1;
             true
         } else {
             false
@@ -350,73 +396,69 @@ impl InputScan {
     fn scan_start_string(&mut self, index: usize) -> bool {
         let text = self.string(index).to_vec();
         let text = text.as_slice();
-        let mut position = 0;
-        skip_blanks(text, &mut position);
-        self.sign = self.sign_at(text, &mut position);
+        let mut cursor = Cursor::new(text);
+        cursor.skip_blanks();
+        self.sign = self.sign_at(&mut cursor);
         if self.sign != 0 {
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
         }
-        if skip_decimal_separator(text, &mut position) {
+        if cursor.skip_decimal_separator() {
             self.decimal_position = DecimalPosition::Start;
-            skip_blanks(text, &mut position);
-        } else if skip_currency(text, &mut position) {
+            cursor.skip_blanks();
+        } else if cursor.skip_currency() {
             self.scanned_type = InputType::Currency;
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             if self.sign == 0 {
-                self.sign = self.sign_at(text, &mut position);
+                self.sign = self.sign_at(&mut cursor);
                 if self.sign != 0 {
-                    skip_blanks(text, &mut position);
+                    cursor.skip_blanks();
                 }
             }
         } else {
-            self.month = skip_month(text, &mut position);
+            self.month = cursor.skip_month();
             if self.month != 0 {
                 self.scanned_type = InputType::Date;
                 self.month_position = MonthPosition::Start;
                 if self.month < 0 {
-                    skip_char(b'.', text, &mut position);
+                    cursor.skip_char(b'.');
                 }
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
             } else {
-                let day_of_week = skip_name(&locale::DAYS_FROM_SUNDAY, text, &mut position);
+                let day_of_week = cursor.skip_name(&locale::DAYS_FROM_SUNDAY);
                 if day_of_week != 0 {
                     self.scanned_type = InputType::Date;
-                    if position < text.len() {
+                    if !cursor.at_end() {
                         if day_of_week < 0 {
-                            skip_char(b'.', text, &mut position);
+                            cursor.skip_char(b'.');
                         } else {
-                            skip_blanks(text, &mut position);
-                            skip_string(
-                                locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR,
-                                text,
-                                &mut position,
-                            );
+                            cursor.skip_blanks();
+                            cursor.skip_string(locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR);
                         }
-                        skip_blanks(text, &mut position);
-                        self.month = skip_month(text, &mut position);
+                        cursor.skip_blanks();
+                        self.month = cursor.skip_month();
                         if self.month != 0 {
                             self.month_position = MonthPosition::Start;
                             if self.month < 0 {
-                                skip_char(b'.', text, &mut position);
+                                cursor.skip_char(b'.');
                             }
-                            skip_blanks(text, &mut position);
+                            cursor.skip_blanks();
                         }
                     }
                 }
             }
         }
-        position >= text.len()
+        cursor.at_end()
     }
 
     fn scan_mid_string(&mut self, index: usize) -> Result<bool, FormatError> {
         use InputType::{Currency, Date, DateTime, Fraction, Scientific, Time, Undefined};
         let text = self.string(index).to_vec();
         let text = text.as_slice();
-        let mut position = 0;
+        let mut cursor = Cursor::new(text);
         let number_count = self.numbers.len();
 
-        skip_blanks(text, &mut position);
-        if skip_decimal_separator(text, &mut position) {
+        cursor.skip_blanks();
+        if cursor.skip_decimal_separator() {
             match self.decimal_position {
                 DecimalPosition::Start | DecimalPosition::End => return Ok(false),
                 DecimalPosition::Middle => {
@@ -427,57 +469,55 @@ impl InputScan {
                     if self.scanned_type == Undefined {
                         self.scanned_type = Date;
                     }
-                    skip_blanks(text, &mut position);
+                    cursor.skip_blanks();
                 }
                 DecimalPosition::None => {
                     self.decimal_position = DecimalPosition::Middle;
-                    skip_blanks(text, &mut position);
+                    cursor.skip_blanks();
                 }
             }
         }
 
-        if skip_char(b'/', text, &mut position) {
+        if cursor.skip_char(b'/') {
             if !matches!(self.scanned_type, Undefined | Date) {
                 return Ok(false);
             } else if self.scanned_type != Date && number_count == 3 && index > 2 {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 self.scanned_type = Fraction;
             } else {
-                position -= 1;
+                cursor.position -= 1;
             }
         }
 
-        if self.skip_thousand_separator(text, &mut position, index) {
+        if self.skip_thousand_separator(&mut cursor, index) {
             if !matches!(self.scanned_type, Undefined | Currency) {
                 return Ok(false);
             }
             self.thousand_count += 1;
         }
 
-        skip_blanks(text, &mut position);
-        if skip_date_separator(text, &mut position) {
+        cursor.skip_blanks();
+        if cursor.skip_date_separator() {
             if !matches!(self.scanned_type, Undefined | Date) {
                 return Ok(false);
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             self.scanned_type = Date;
-            let month = skip_month(text, &mut position);
+            let month = cursor.skip_month();
             if self.month != 0 && month != 0 {
                 return Ok(false);
             }
             if month != 0 {
                 self.month = month;
                 self.month_position = MonthPosition::Middle;
-                if !(self.month < 0 && skip_char(b'.', text, &mut position))
-                    && !skip_char(b'-', text, &mut position)
-                {
-                    skip_string(locale::LONG_DATE_MONTH_SEPARATOR, text, &mut position);
+                if !(self.month < 0 && cursor.skip_char(b'.')) && !cursor.skip_char(b'-') {
+                    cursor.skip_string(locale::LONG_DATE_MONTH_SEPARATOR);
                 }
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
             }
         }
 
-        let month = skip_month(text, &mut position);
+        let month = cursor.skip_month();
         if month != 0 {
             if self.month != 0 || !matches!(self.scanned_type, Undefined | Date) {
                 return Ok(false);
@@ -486,29 +526,29 @@ impl InputScan {
             self.month = month;
             self.month_position = MonthPosition::Middle;
             if self.month < 0 {
-                skip_char(b'.', text, &mut position);
+                cursor.skip_char(b'.');
             }
-            skip_string(locale::LONG_DATE_MONTH_SEPARATOR, text, &mut position);
-            skip_blanks(text, &mut position);
+            cursor.skip_string(locale::LONG_DATE_MONTH_SEPARATOR);
+            cursor.skip_blanks();
         }
 
         // The input is upper case already.
-        if skip_char(b'E', text, &mut position) {
+        if cursor.skip_char(b'E') {
             if self.scanned_type != Undefined {
                 return Ok(false);
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             self.scanned_type = Scientific;
             if self.thousand_count + 2 == number_count
                 && self.decimal_position == DecimalPosition::Middle
             {
                 self.decimal_position = DecimalPosition::End;
             }
-            self.exponent_sign = skip_sign(text, &mut position);
-            skip_blanks(text, &mut position);
+            self.exponent_sign = cursor.skip_sign();
+            cursor.skip_blanks();
         }
 
-        if skip_char(locale::TIME_SEPARATOR, text, &mut position) {
+        if cursor.skip_char(locale::TIME_SEPARATOR) {
             if self.decimal_position != DecimalPosition::None {
                 if !matches!(self.scanned_type, Date | DateTime) {
                     return Ok(false);
@@ -518,12 +558,12 @@ impl InputScan {
                 }
             }
             if matches!(self.scanned_type, Date | DateTime) && number_count > 3 {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 self.scanned_type = DateTime;
             } else if !matches!(self.scanned_type, Undefined | Time) {
                 return Ok(false);
             } else {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 self.scanned_type = Time;
             }
             if self.time_position == 0 {
@@ -531,28 +571,28 @@ impl InputScan {
             }
         }
 
-        if position < text.len() && self.scanned_type == Date {
+        if !cursor.at_end() && self.scanned_type == Date {
             if self.month_position == MonthPosition::Start {
-                if skip_string(locale::LONG_DATE_DAY_SEPARATOR, text, &mut position) {
-                    skip_blanks(text, &mut position);
+                if cursor.skip_string(locale::LONG_DATE_DAY_SEPARATOR) {
+                    cursor.skip_blanks();
                 }
-            } else if index == 5 && position == 0 && text == b"T" && self.may_be_iso8601()? {
-                position += 1;
+            } else if index == 5 && cursor.position == 0 && text == b"T" && self.may_be_iso8601()? {
+                cursor.position += 1;
             }
         }
 
-        Ok(position >= text.len())
+        Ok(cursor.at_end())
     }
 
     fn scan_end_string(&mut self, index: usize) -> bool {
         use InputType::{Currency, Date, DateTime, Percent, Time, Undefined};
         let text = self.string(index).to_vec();
         let text = text.as_slice();
-        let mut position = 0;
+        let mut cursor = Cursor::new(text);
         let number_count = self.numbers.len();
 
-        skip_blanks(text, &mut position);
-        if skip_decimal_separator(text, &mut position) {
+        cursor.skip_blanks();
+        if cursor.skip_decimal_separator() {
             match self.decimal_position {
                 DecimalPosition::Start | DecimalPosition::End => return false,
                 DecimalPosition::Middle => {
@@ -562,66 +602,66 @@ impl InputScan {
                     if self.scanned_type == Undefined {
                         self.scanned_type = Date;
                     }
-                    skip_blanks(text, &mut position);
+                    cursor.skip_blanks();
                 }
                 DecimalPosition::None => {
                     self.decimal_position = DecimalPosition::End;
-                    skip_blanks(text, &mut position);
+                    cursor.skip_blanks();
                 }
             }
         }
 
         if self.sign == 0 && self.scanned_type != Date {
-            self.sign = self.sign_at(text, &mut position);
+            self.sign = self.sign_at(&mut cursor);
             if self.open_parenthesis {
                 return false;
             }
         }
 
-        skip_blanks(text, &mut position);
-        if self.open_parenthesis && skip_char(b')', text, &mut position) {
+        cursor.skip_blanks();
+        if self.open_parenthesis && cursor.skip_char(b')') {
             self.open_parenthesis = false;
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
         }
 
-        if skip_currency(text, &mut position) {
+        if cursor.skip_currency() {
             if self.scanned_type != Undefined {
                 return false;
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             self.scanned_type = Currency;
             if self.sign == 0 {
-                self.sign = self.sign_at(text, &mut position);
-                skip_blanks(text, &mut position);
+                self.sign = self.sign_at(&mut cursor);
+                cursor.skip_blanks();
                 if self.open_parenthesis {
                     return false;
                 }
             }
-            if self.open_parenthesis && skip_char(b')', text, &mut position) {
+            if self.open_parenthesis && cursor.skip_char(b')') {
                 self.open_parenthesis = false;
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
             }
         }
 
-        if skip_char(b'%', text, &mut position) {
+        if cursor.skip_char(b'%') {
             if self.scanned_type != Undefined {
                 return false;
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             self.scanned_type = Percent;
         }
 
-        if skip_char(locale::TIME_SEPARATOR, text, &mut position) {
+        if cursor.skip_char(locale::TIME_SEPARATOR) {
             if self.decimal_position != DecimalPosition::None {
                 return false;
             }
             if self.scanned_type == Date && number_count > 2 {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 self.scanned_type = DateTime;
             } else if !matches!(self.scanned_type, Undefined | Time) {
                 return false;
             } else {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 self.scanned_type = Time;
             }
             if self.time_position == 0 {
@@ -629,13 +669,13 @@ impl InputScan {
             }
         }
 
-        if skip_date_separator(text, &mut position) {
+        if cursor.skip_date_separator() {
             if !matches!(self.scanned_type, Undefined | Date) {
                 return false;
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
             self.scanned_type = Date;
-            let month = skip_month(text, &mut position);
+            let month = cursor.skip_month();
             if self.month != 0 && month != 0 {
                 return false;
             }
@@ -643,13 +683,13 @@ impl InputScan {
                 self.month = month;
                 self.month_position = MonthPosition::End;
                 if self.month < 0 {
-                    skip_char(b'.', text, &mut position);
+                    cursor.skip_char(b'.');
                 }
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
             }
         }
 
-        let month = skip_month(text, &mut position);
+        let month = cursor.skip_month();
         if month != 0 {
             if self.month != 0 || !matches!(self.scanned_type, Undefined | Date) {
                 return false;
@@ -658,13 +698,13 @@ impl InputScan {
             self.month = month;
             self.month_position = MonthPosition::End;
             if self.month < 0 {
-                skip_char(b'.', text, &mut position);
+                cursor.skip_char(b'.');
             }
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
         }
 
-        let before_am_pm = position;
-        if skip_am_pm(text, &mut position) {
+        let before_am_pm = cursor.position;
+        if cursor.skip_am_pm() {
             if !matches!(self.scanned_type, Undefined | Time | DateTime) {
                 return false;
             }
@@ -673,46 +713,46 @@ impl InputScan {
                 && self.decimal_position == DecimalPosition::Middle
                 && number_count == 2
             {
-                position = before_am_pm;
+                cursor.position = before_am_pm;
             } else {
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
                 if self.scanned_type != DateTime {
                     self.scanned_type = Time;
                 }
             }
         }
 
-        if self.open_parenthesis && skip_char(b')', text, &mut position) {
+        if self.open_parenthesis && cursor.skip_char(b')') {
             if self.scanned_type != Currency {
                 return false;
             }
             self.open_parenthesis = false;
-            skip_blanks(text, &mut position);
+            cursor.skip_blanks();
         }
 
-        if position < text.len() && matches!(self.scanned_type, Date | DateTime) {
-            let before_day_name = position;
-            if skip_string(locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR, text, &mut position) {
-                skip_blanks(text, &mut position);
+        if !cursor.at_end() && matches!(self.scanned_type, Date | DateTime) {
+            let before_day_name = cursor.position;
+            if cursor.skip_string(locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR) {
+                cursor.skip_blanks();
             }
-            let day_of_week = skip_name(&locale::DAYS_FROM_SUNDAY, text, &mut position);
+            let day_of_week = cursor.skip_name(&locale::DAYS_FROM_SUNDAY);
             if day_of_week == 0 {
-                position = before_day_name;
-            } else if position < text.len() {
+                cursor.position = before_day_name;
+            } else if !cursor.at_end() {
                 if day_of_week < 0 {
-                    skip_char(b'.', text, &mut position);
+                    cursor.skip_char(b'.');
                 }
-                skip_blanks(text, &mut position);
+                cursor.skip_blanks();
             }
         }
 
-        position >= text.len()
+        cursor.at_end()
     }
 
-    fn skip_number(&self, string_index: &mut usize, number_index: &mut usize) -> bool {
-        if *string_index < self.strings.len() && self.is_number[*string_index] {
-            *number_index += 1;
-            *string_index += 1;
+    fn skip_number(&mut self) -> bool {
+        if self.next_string < self.strings.len() && self.is_number[self.next_string] {
+            self.next_number += 1;
+            self.next_string += 1;
             true
         } else {
             false
@@ -732,67 +772,67 @@ impl InputScan {
             return Ok(false);
         }
 
-        let mut i = 0;
-        let mut j = 0;
-        if !self.skip_number(&mut i, &mut j) {
-            if !self.scan_start_string(i) {
+        if !self.skip_number() {
+            if !self.scan_start_string(self.next_string) {
                 return Ok(false);
             }
-            i += 1;
+            self.next_string += 1;
             if number_count >= 3 && self.decimal_position == DecimalPosition::Start {
                 return Ok(false);
             }
         }
-        self.skip_number(&mut i, &mut j);
+        self.skip_number();
         match number_count {
             1 => {}
             2 => {
-                if !self.scan_mid_string(i)? {
+                if !self.scan_mid_string(self.next_string)? {
                     return Ok(false);
                 }
-                i += 1;
-                self.skip_number(&mut i, &mut j);
+                self.next_string += 1;
+                self.skip_number();
             }
             3 => {
-                if !self.scan_mid_string(i)? {
+                if !self.scan_mid_string(self.next_string)? {
                     return Ok(false);
                 }
-                i += 1;
+                self.next_string += 1;
                 if self.scanned_type == Scientific {
                     return Ok(false);
                 }
-                self.skip_number(&mut i, &mut j);
-                if !self.scan_mid_string(i)? {
+                self.skip_number();
+                if !self.scan_mid_string(self.next_string)? {
                     return Ok(false);
                 }
-                i += 1;
-                self.skip_number(&mut i, &mut j);
+                self.next_string += 1;
+                self.skip_number();
             }
             _ => {
-                if !self.scan_mid_string(i)? {
+                if !self.scan_mid_string(self.next_string)? {
                     return Ok(false);
                 }
-                i += 1;
+                self.next_string += 1;
                 // Group separators first, then the remaining parts of a long date, time or number.
                 let mut previous_thousand_count = usize::MAX;
-                while previous_thousand_count != self.thousand_count && j < number_count - 1 {
+                while previous_thousand_count != self.thousand_count
+                    && self.next_number < number_count - 1
+                {
                     previous_thousand_count = self.thousand_count;
-                    if !self.scan_inner_mid_string(&mut i, &mut j)? {
+                    if !self.scan_inner_mid_string()? {
                         return Ok(false);
                     }
                 }
                 if matches!(self.scanned_type, Date | Time | Undefined) {
-                    let remaining = (number_count - 1).saturating_sub(j);
+                    let remaining = (number_count - 1).saturating_sub(self.next_number);
                     for _ in 0..remaining {
-                        if !self.scan_inner_mid_string(&mut i, &mut j)? {
+                        if !self.scan_inner_mid_string()? {
                             return Ok(false);
                         }
                     }
                 }
-                self.skip_number(&mut i, &mut j);
+                self.skip_number();
             }
         }
-        if i < string_count && !self.scan_end_string(i) {
+        if self.next_string < string_count && !self.scan_end_string(self.next_string) {
             return Ok(false);
         }
         if number_count >= 3
@@ -807,19 +847,15 @@ impl InputScan {
         Ok(true)
     }
 
-    fn scan_inner_mid_string(
-        &mut self,
-        string_index: &mut usize,
-        number_index: &mut usize,
-    ) -> Result<bool, FormatError> {
+    fn scan_inner_mid_string(&mut self) -> Result<bool, FormatError> {
         if self.scanned_type == InputType::Scientific {
             return Ok(false);
         }
-        self.skip_number(string_index, number_index);
-        if *string_index < self.strings.len() && !self.scan_mid_string(*string_index)? {
+        self.skip_number();
+        if self.next_string < self.strings.len() && !self.scan_mid_string(self.next_string)? {
             return Ok(false);
         }
-        *string_index += 1;
+        self.next_string += 1;
         Ok(true)
     }
 
@@ -955,34 +991,6 @@ impl InputScan {
         }
         Ok(value.is_finite().then_some(value))
     }
-}
-
-fn skip_thousands(text: &[u8], position: &mut usize, symbol: &mut Text) -> bool {
-    let mut found = false;
-    let mut here = *position;
-    let mut group_digits = None;
-    while let Some(&byte) = text.get(here).filter(|&&byte| byte != 0) {
-        match group_digits {
-            None if byte == locale::THOUSAND_SEPARATOR => group_digits = Some(0),
-            Some(count) if byte.is_ascii_digit() => {
-                symbol.push(byte);
-                group_digits = Some(count + 1).filter(|&count| count < 3);
-                found |= group_digits.is_none();
-            }
-            _ => {
-                *position = here;
-                return found;
-            }
-        }
-        here += 1;
-    }
-    // Only a group cut short by the end of the input is put back.
-    if let Some(count) = group_digits {
-        symbol.truncate(symbol.len() - count);
-        here -= count + 1;
-    }
-    *position = here;
-    found
 }
 
 #[cfg(test)]

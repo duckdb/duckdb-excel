@@ -856,42 +856,51 @@ fn date_time_output(section: &Section, number: f64) -> Result<Text, FormatError>
     Ok(output)
 }
 
-fn digit_fill(
-    digits: &mut Text,
-    start: u16,
-    position: &mut u16,
-    info: &ScanInfo,
-    digit_count: &mut u16,
-    grouping: &mut DigitGrouping,
-) -> Result<(), FormatError> {
-    if !info.thousand {
-        *position = start;
-        return Ok(());
-    }
-    while *position > start {
-        if i32::from(*digit_count) == grouping.position() {
-            digits.insert_byte_at(usize::from(*position), locale::THOUSAND_SEPARATOR)?;
-            grouping.advance();
+struct DigitCursor {
+    position: u16,
+    digit_count: u16,
+    grouping: DigitGrouping,
+}
+
+impl DigitCursor {
+    fn digit_fill(
+        &mut self,
+        digits: &mut Text,
+        start: u16,
+        info: &ScanInfo,
+    ) -> Result<(), FormatError> {
+        if !info.thousand {
+            self.position = start;
+            return Ok(());
         }
-        *digit_count = digit_count.wrapping_add(1);
-        *position -= 1;
+        while self.position > start {
+            if i32::from(self.digit_count) == self.grouping.position() {
+                digits.insert_byte_at(usize::from(self.position), locale::THOUSAND_SEPARATOR)?;
+                self.grouping.advance();
+            }
+            self.digit_count = self.digit_count.wrapping_add(1);
+            self.position -= 1;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn fill_with_thousands(
     section: &Section,
     digits: &mut Text,
     number: f64,
-    mut position: u16,
+    position: u16,
     mut index: usize,
     wanted_digits: u16,
 ) -> Result<(), FormatError> {
     let info = &section.info;
     let mut leading_chars = 0u16;
-    let mut digit_count = 0u16;
     let mut do_thousands = info.thousand_count == 0;
-    let mut grouping = DigitGrouping::new();
+    let mut cursor = DigitCursor {
+        position,
+        digit_count: 0,
+        grouping: DigitGrouping::new(),
+    };
     loop {
         let kind = section.kind(index);
         let symbol = section.text(index);
@@ -901,22 +910,22 @@ fn fill_with_thousands(
             | SymbolKind::Currency
             | SymbolKind::Percent => {
                 if kind == SymbolKind::DecimalSeparator {
-                    grouping.reset();
+                    cursor.grouping.reset();
                 }
-                digits.insert_at(usize::from(position), symbol)?;
-                if position == 0 {
+                digits.insert_at(usize::from(cursor.position), symbol)?;
+                if cursor.position == 0 {
                     leading_chars = leading_chars.wrapping_add(symbol.len() as u16);
                 }
             }
-            SymbolKind::Blank => digits.insert_byte_at(usize::from(position), b' ')?,
+            SymbolKind::Blank => digits.insert_byte_at(usize::from(cursor.position), b' ')?,
             SymbolKind::ThousandSeparator => {
                 if !do_thousands && index + 1 < section.symbols.len() {
                     do_thousands = section.shows_separator(index);
                 }
                 if do_thousands {
-                    if position > 0 {
-                        digits.insert_at(usize::from(position), symbol)?;
-                    } else if digit_count < wanted_digits {
+                    if cursor.position > 0 {
+                        digits.insert_at(usize::from(cursor.position), symbol)?;
+                    } else if cursor.digit_count < wanted_digits {
                         // In front of the number a leading # shows nothing and a ? a blank.
                         let leader = if index > 0 && section.kind(index - 1) == SymbolKind::Digit {
                             section.text(index - 1).last().copied()
@@ -929,12 +938,74 @@ fn fill_with_thousands(
                             _ => digits.insert_at(0, symbol)?,
                         }
                     }
-                    grouping.advance();
+                    cursor.grouping.advance();
                 }
             }
             SymbolKind::Digit => {
                 for &placeholder in symbol.iter().rev() {
-                    digit_count = digit_count.wrapping_add(1);
+                    cursor.digit_count = cursor.digit_count.wrapping_add(1);
+                    if cursor.position > 0 {
+                        cursor.position -= 1;
+                    } else {
+                        match placeholder {
+                            b'0' => digits.insert(0, b'0'),
+                            b'?' => digits.insert(0, b' '),
+                            _ => {}
+                        }
+                    }
+                    if cursor.digit_count == wanted_digits && cursor.position > 0 {
+                        cursor.digit_fill(digits, 0, info)?;
+                    }
+                }
+            }
+            SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
+                insert_keyword(digits, usize::from(cursor.position), keyword, number)?;
+            }
+            _ => {}
+        }
+        if index == 0 {
+            break;
+        }
+        index -= 1;
+    }
+    cursor.position = cursor.position.wrapping_add(leading_chars);
+    if cursor.position > leading_chars {
+        cursor.digit_fill(digits, leading_chars, info)?;
+    }
+    Ok(())
+}
+
+fn number_fill(
+    section: &Section,
+    digits: &mut Text,
+    number: f64,
+    mut index: usize,
+    stop: SymbolKind,
+) -> Result<(usize, u16), FormatError> {
+    let mut position = digits.len() as u16;
+    let mut do_thousands = section.info.thousand_count == 0;
+    while index > 0 {
+        let kind = section.kind(index);
+        if kind == stop {
+            break;
+        }
+        let symbol = section.text(index);
+        match kind {
+            SymbolKind::Star => {}
+            SymbolKind::Blank => {
+                digits.insert_byte_at(usize::from(position), b' ')?;
+                position = position.wrapping_add(1);
+            }
+            SymbolKind::ThousandSeparator => {
+                if !do_thousands && index + 1 < section.symbols.len() {
+                    do_thousands = section.shows_separator(index);
+                }
+                if do_thousands && position > 0 {
+                    digits.insert_at(usize::from(position), symbol)?;
+                }
+            }
+            SymbolKind::Digit => {
+                for &placeholder in symbol.iter().rev() {
                     if position > 0 {
                         position -= 1;
                     } else {
@@ -944,93 +1015,16 @@ fn fill_with_thousands(
                             _ => {}
                         }
                     }
-                    if digit_count == wanted_digits && position > 0 {
-                        digit_fill(
-                            digits,
-                            0,
-                            &mut position,
-                            info,
-                            &mut digit_count,
-                            &mut grouping,
-                        )?;
-                    }
                 }
             }
             SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
                 insert_keyword(digits, usize::from(position), keyword, number)?;
             }
-            _ => {}
-        }
-        if index == 0 {
-            break;
+            _ => digits.insert_at(usize::from(position), symbol)?,
         }
         index -= 1;
     }
-    position = position.wrapping_add(leading_chars);
-    if position > leading_chars {
-        digit_fill(
-            digits,
-            leading_chars,
-            &mut position,
-            info,
-            &mut digit_count,
-            &mut grouping,
-        )?;
-    }
-    Ok(())
-}
-
-fn number_fill(
-    section: &Section,
-    digits: &mut Text,
-    number: f64,
-    position: &mut u16,
-    index: &mut usize,
-    stop: SymbolKind,
-) -> Result<(), FormatError> {
-    *position = digits.len() as u16;
-    let mut do_thousands = section.info.thousand_count == 0;
-    while *index > 0 {
-        let kind = section.kind(*index);
-        if kind == stop {
-            break;
-        }
-        let symbol = section.text(*index);
-        match kind {
-            SymbolKind::Star => {}
-            SymbolKind::Blank => {
-                digits.insert_byte_at(usize::from(*position), b' ')?;
-                *position = position.wrapping_add(1);
-            }
-            SymbolKind::ThousandSeparator => {
-                if !do_thousands && *index + 1 < section.symbols.len() {
-                    do_thousands = section.shows_separator(*index);
-                }
-                if do_thousands && *position > 0 {
-                    digits.insert_at(usize::from(*position), symbol)?;
-                }
-            }
-            SymbolKind::Digit => {
-                for &placeholder in symbol.iter().rev() {
-                    if *position > 0 {
-                        *position -= 1;
-                    } else {
-                        match placeholder {
-                            b'0' => digits.insert(0, b'0'),
-                            b'?' => digits.insert(0, b' '),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            SymbolKind::Keyword(keyword @ (Keyword::BankSymbol | Keyword::General)) => {
-                insert_keyword(digits, usize::from(*position), keyword, number)?;
-            }
-            _ => digits.insert_at(usize::from(*position), symbol)?,
-        }
-        *index -= 1;
-    }
-    Ok(())
+    Ok((index, position))
 }
 
 fn number_output(section: &Section, number: f64, signed: bool) -> Result<Text, FormatError> {
@@ -1193,16 +1187,22 @@ fn ratio(x: u64, y: u64) -> f64 {
     x as f64 / y as f64
 }
 
-fn farey_fraction(number: &mut f64, basis: u64) -> Result<(u64, u64, bool), FormatError> {
+struct FareyFraction {
+    numerator: u64,
+    denominator: u64,
+    rounds_to_one: bool,
+    approximated: f64,
+}
+
+fn farey_fraction(mut number: f64, basis: u64) -> Result<FareyFraction, FormatError> {
     // The search does not end in practice for NaN.
     if number.is_nan() {
         return Err(FormatError);
     }
-    let upper_half = *number > 0.5;
+    let upper_half = number > 0.5;
     if upper_half {
-        *number -= (*number - 0.5) * 2.0;
+        number -= (number - 0.5) * 2.0;
     }
-    let number = *number;
 
     // Two neighbours in the series enclosing the number, starting from denominator `basis`.
     let mut x0 = (number * basis as f64).floor().x86_u64();
@@ -1291,7 +1291,12 @@ fn farey_fraction(number: &mut f64, basis: u64) -> Result<(u64, u64, bool), Form
             numerator = denominator.wrapping_sub(numerator);
         }
     }
-    Ok((numerator, denominator, rounds_to_one))
+    Ok(FareyFraction {
+        numerator,
+        denominator,
+        rounds_to_one,
+        approximated: number,
+    })
 }
 
 fn decimal_fraction(
@@ -1356,9 +1361,11 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
             numerator = 0;
         }
     } else if info.count_exp <= 3 {
-        let rounds_to_one;
-        (numerator, denominator, rounds_to_one) = farey_fraction(&mut number, basis)?;
-        if rounds_to_one {
+        let fraction = farey_fraction(number, basis)?;
+        // Above one half the search reflects the number, and the fills go on with the reflection.
+        number = fraction.approximated;
+        (numerator, denominator) = (fraction.numerator, fraction.denominator);
+        if fraction.rounds_to_one {
             whole += 1.0;
         }
     } else {
@@ -1394,14 +1401,12 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
 
     // From the last symbol backwards: denominator, numerator, integer part.
     let mut index = section.symbols.len().saturating_sub(1);
-    let mut position = 0;
     let mut more = true;
-    number_fill(
+    (index, _) = number_fill(
         section,
         &mut denominator_text,
         number,
-        &mut position,
-        &mut index,
+        index,
         SymbolKind::Fraction,
     )?;
     if section.kind(index) == SymbolKind::Fraction {
@@ -1417,12 +1422,11 @@ fn fraction_output(section: &Section, number: f64, signed: bool) -> Result<Text,
     if !more {
         numerator_text.clear();
     } else {
-        number_fill(
+        (index, _) = number_fill(
             section,
             &mut numerator_text,
             number,
-            &mut position,
-            &mut index,
+            index,
             SymbolKind::FractionBlank,
         )?;
         if section.kind(index) == SymbolKind::FractionBlank {
@@ -1490,16 +1494,9 @@ fn scientific_output(section: &Section, number: f64, signed: bool) -> Result<Tex
         }
     }
 
-    let mut index = section.symbols.len().saturating_sub(1);
-    let mut position = 0;
-    number_fill(
-        section,
-        &mut exponent,
-        number,
-        &mut position,
-        &mut index,
-        SymbolKind::Exponent,
-    )?;
+    let last = section.symbols.len().saturating_sub(1);
+    let (mut index, position) =
+        number_fill(section, &mut exponent, number, last, SymbolKind::Exponent)?;
     let mut zeros = 0;
     while zeros < usize::from(position) && exponent.at(zeros)? == b'0' {
         zeros += 1;
