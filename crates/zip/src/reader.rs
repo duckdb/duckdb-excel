@@ -149,7 +149,9 @@ impl<R: Read + Seek> ZipReader<R> {
         } = open.decoder
         {
             if complete && !ended {
-                surplus = inflate(&mut self.source, &mut inflater, &mut [0], name)
+                surplus = self
+                    .source
+                    .inflate(&mut inflater, &mut [0], name)
                     .map(|(count, _)| count > 0);
             }
             self.idle_inflater = Some(inflater);
@@ -228,7 +230,7 @@ impl<R: Read + Seek> Read for ZipReader<R> {
             Decoder::Stored => self.source.read(output)?,
             Decoder::Deflated { ended: true, .. } => 0,
             Decoder::Deflated { inflater, ended } => {
-                let (count, stream_ended) = inflate(&mut self.source, inflater, output, name)?;
+                let (count, stream_ended) = self.source.inflate(inflater, output, name)?;
                 *ended = stream_ended;
                 count
             }
@@ -246,28 +248,6 @@ impl<R: Read + Seek> Read for ZipReader<R> {
 
 fn entry_name(entries: &[ZipEntry], index: usize) -> &str {
     entries.get(index).map_or("", |entry| entry.name.as_str())
-}
-
-fn inflate<R: Read + Seek>(
-    source: &mut Source<R>,
-    inflater: &mut Decompress,
-    output: &mut [u8],
-    name: &str,
-) -> io::Result<(usize, bool)> {
-    loop {
-        source.has_input()?;
-        let (consumed_before, produced_before) = (inflater.total_in(), inflater.total_out());
-        let status = inflater
-            .decompress(source.available(), output, FlushDecompress::None)
-            .map_err(|_| invalid(format!("ZIP entry '{name}' holds a corrupt deflate stream")))?;
-        let consumed = (inflater.total_in() - consumed_before) as usize;
-        let produced = (inflater.total_out() - produced_before) as usize;
-        source.consume(consumed);
-        let ended = status == Status::StreamEnd;
-        if produced > 0 || ended || consumed == 0 {
-            return Ok((produced, ended));
-        }
-    }
 }
 
 impl<R: Read + Seek> Source<R> {
@@ -370,6 +350,30 @@ impl<R: Read + Seek> Source<R> {
         output[..count].copy_from_slice(&available[..count]);
         self.consume(count);
         Ok(count)
+    }
+
+    fn inflate(
+        &mut self,
+        inflater: &mut Decompress,
+        output: &mut [u8],
+        name: &str,
+    ) -> io::Result<(usize, bool)> {
+        loop {
+            self.has_input()?;
+            let (consumed_before, produced_before) = (inflater.total_in(), inflater.total_out());
+            let status = inflater
+                .decompress(self.available(), output, FlushDecompress::None)
+                .map_err(|_| {
+                    invalid(format!("ZIP entry '{name}' holds a corrupt deflate stream"))
+                })?;
+            let consumed = (inflater.total_in() - consumed_before) as usize;
+            let produced = (inflater.total_out() - produced_before) as usize;
+            self.consume(consumed);
+            let ended = status == Status::StreamEnd;
+            if produced > 0 || ended || consumed == 0 {
+                return Ok((produced, ended));
+            }
+        }
     }
 }
 

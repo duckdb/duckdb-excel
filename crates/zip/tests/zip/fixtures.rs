@@ -7,11 +7,12 @@ use excel_zip::ZipReader;
 
 use crate::support::{FLAG_DATA_DESCRIPTOR, central_directory, crc32, read_entry};
 
-fn collect(directory: &Path, paths: &mut Vec<PathBuf>) {
+fn xlsx_files(directory: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     for item in fs::read_dir(directory).unwrap() {
         let path = item.unwrap().path();
         if path.is_dir() {
-            collect(&path, paths);
+            paths.extend(xlsx_files(&path));
         } else if path
             .extension()
             .is_some_and(|extension| extension == "xlsx")
@@ -19,12 +20,12 @@ fn collect(directory: &Path, paths: &mut Vec<PathBuf>) {
             paths.push(path);
         }
     }
+    paths
 }
 
 pub fn fixture_paths() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/data/xlsx");
-    let mut paths = Vec::new();
-    collect(&root, &mut paths);
+    let mut paths = xlsx_files(&root);
     paths.sort();
     paths
 }

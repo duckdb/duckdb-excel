@@ -134,11 +134,11 @@ pub(crate) fn read_directory<R: Read + Seek>(inner: &mut R) -> io::Result<Direct
         bytes: Vec::new(),
     };
 
-    let end = read_end(&mut window)?;
+    let end = window.read_end()?;
     if end.disk != 0 || end.directory_disk != 0 || end.entries_on_disk != end.entry_count {
         return Err(unsupported("multi-disk ZIP archives are not supported"));
     }
-    let (entries, records) = read_entries(&mut window, &end)?;
+    let (entries, records) = window.read_entries(&end)?;
     Ok(Directory {
         file_len,
         entries,
@@ -173,6 +173,106 @@ impl<R: Read + Seek> Window<'_, R> {
         }
         Ok(range(&self.bytes, self.start, offset, len))
     }
+
+    fn read_end(&mut self) -> io::Result<End> {
+        let missing =
+            || invalid("not a ZIP archive: the end of central directory record is missing");
+        let tail = self.tail;
+        let at = find_end(&tail.bytes).ok_or_else(missing)?;
+        if let Some(end) = self.read_zip64_end(at)? {
+            return Ok(end);
+        }
+        let record = tail.bytes.get(at..).unwrap_or_default();
+        End::parse(record, tail.start + at as u64).ok_or_else(missing)
+    }
+
+    fn read_zip64_end(&mut self, end_at: usize) -> io::Result<Option<End>> {
+        let tail = self.tail;
+        let Some(locator_at) = end_at.checked_sub(ZIP64_LOCATOR_LEN) else {
+            return Ok(None);
+        };
+        let mut locator = Fields::new(tail.bytes.get(locator_at..end_at).unwrap_or_default());
+        if locator.u32() != Some(ZIP64_LOCATOR_SIGNATURE) {
+            return Ok(None);
+        }
+        let (Some(_disk), Some(position)) = (locator.u32(), locator.u64()) else {
+            return Ok(None);
+        };
+        let locator_position = tail.start + locator_at as u64;
+        let Some(record) = self.get(position, ZIP64_END_LEN, locator_position)? else {
+            return Err(invalid(
+                "the ZIP64 end of central directory record lies outside the file",
+            ));
+        };
+        match End::parse_zip64(record, position) {
+            Some(end) => Ok(Some(end)),
+            None => Err(invalid(
+                "the ZIP64 end of central directory record is corrupt",
+            )),
+        }
+    }
+
+    fn locate_directory(&mut self, end: &End) -> io::Result<(u64, u64, u64)> {
+        let stated = (end.directory_offset, 0);
+        let shifted = end
+            .position
+            .checked_sub(end.directory_len)
+            .and_then(|start| {
+                let shift = start.checked_sub(end.directory_offset)?;
+                (shift > 0).then_some((start, shift))
+            });
+        for (start, shift) in [Some(stated), shifted].into_iter().flatten() {
+            let limit = start.saturating_add(end.directory_len).min(end.position);
+            if self.record_follows(start, limit)? {
+                return Ok((start, limit, shift));
+            }
+        }
+        Ok((0, 0, 0))
+    }
+
+    fn record_follows(&mut self, position: u64, limit: u64) -> io::Result<bool> {
+        let signature = CENTRAL_HEADER_SIGNATURE.to_le_bytes();
+        Ok(self.get(position, signature.len(), limit)? == Some(&signature))
+    }
+
+    fn read_entries(&mut self, end: &End) -> io::Result<(Vec<ZipEntry>, Vec<Record>)> {
+        let (mut position, limit, shift) = self.locate_directory(end)?;
+        let (mut entries, mut records) = (Vec::new(), Vec::new());
+        while self.record_follows(position, limit)? {
+            let Some((entry, record, len)) = self.read_record(position, limit, shift)? else {
+                return Err(invalid(format!(
+                    "the central directory of the ZIP archive is corrupt at entry {}",
+                    entries.len()
+                )));
+            };
+            entries.push(entry);
+            records.push(record);
+            position += len as u64;
+        }
+        if (entries.len() as u64) < end.entry_count {
+            return Err(invalid(format!(
+                "the central directory of the ZIP archive holds {} entries where {} are stated",
+                entries.len(),
+                end.entry_count
+            )));
+        }
+        Ok((entries, records))
+    }
+
+    fn read_record(
+        &mut self,
+        position: u64,
+        limit: u64,
+        shift: u64,
+    ) -> io::Result<Option<(ZipEntry, Record, usize)>> {
+        let header = self.get(position, CENTRAL_HEADER_LEN, limit)?;
+        let Some(len) = header.and_then(record_len) else {
+            return Ok(None);
+        };
+        let record = self.get(position, len, limit)?;
+        let parsed = record.and_then(|record| parse_entry(record, shift));
+        Ok(parsed.map(|(entry, record)| (entry, record, len)))
+    }
 }
 
 fn range(bytes: &[u8], start: u64, offset: u64, len: usize) -> Option<&[u8]> {
@@ -198,118 +298,6 @@ fn find_end(tail: &[u8]) -> Option<usize> {
         }
     }
     followed_by_more
-}
-
-fn read_end<R: Read + Seek>(window: &mut Window<'_, R>) -> io::Result<End> {
-    let missing = || invalid("not a ZIP archive: the end of central directory record is missing");
-    let tail = window.tail;
-    let at = find_end(&tail.bytes).ok_or_else(missing)?;
-    if let Some(end) = read_zip64_end(window, at)? {
-        return Ok(end);
-    }
-    let record = tail.bytes.get(at..).unwrap_or_default();
-    End::parse(record, tail.start + at as u64).ok_or_else(missing)
-}
-
-fn read_zip64_end<R: Read + Seek>(
-    window: &mut Window<'_, R>,
-    end_at: usize,
-) -> io::Result<Option<End>> {
-    let tail = window.tail;
-    let Some(locator_at) = end_at.checked_sub(ZIP64_LOCATOR_LEN) else {
-        return Ok(None);
-    };
-    let mut locator = Fields::new(tail.bytes.get(locator_at..end_at).unwrap_or_default());
-    if locator.u32() != Some(ZIP64_LOCATOR_SIGNATURE) {
-        return Ok(None);
-    }
-    let (Some(_disk), Some(position)) = (locator.u32(), locator.u64()) else {
-        return Ok(None);
-    };
-    let locator_position = tail.start + locator_at as u64;
-    let Some(record) = window.get(position, ZIP64_END_LEN, locator_position)? else {
-        return Err(invalid(
-            "the ZIP64 end of central directory record lies outside the file",
-        ));
-    };
-    match End::parse_zip64(record, position) {
-        Some(end) => Ok(Some(end)),
-        None => Err(invalid(
-            "the ZIP64 end of central directory record is corrupt",
-        )),
-    }
-}
-
-fn locate_directory<R: Read + Seek>(
-    window: &mut Window<'_, R>,
-    end: &End,
-) -> io::Result<(u64, u64, u64)> {
-    let stated = (end.directory_offset, 0);
-    let shifted = end
-        .position
-        .checked_sub(end.directory_len)
-        .and_then(|start| {
-            let shift = start.checked_sub(end.directory_offset)?;
-            (shift > 0).then_some((start, shift))
-        });
-    for (start, shift) in [Some(stated), shifted].into_iter().flatten() {
-        let limit = start.saturating_add(end.directory_len).min(end.position);
-        if record_follows(window, start, limit)? {
-            return Ok((start, limit, shift));
-        }
-    }
-    Ok((0, 0, 0))
-}
-
-fn record_follows<R: Read + Seek>(
-    window: &mut Window<'_, R>,
-    position: u64,
-    limit: u64,
-) -> io::Result<bool> {
-    let signature = CENTRAL_HEADER_SIGNATURE.to_le_bytes();
-    Ok(window.get(position, signature.len(), limit)? == Some(&signature))
-}
-
-fn read_entries<R: Read + Seek>(
-    window: &mut Window<'_, R>,
-    end: &End,
-) -> io::Result<(Vec<ZipEntry>, Vec<Record>)> {
-    let (mut position, limit, shift) = locate_directory(window, end)?;
-    let (mut entries, mut records) = (Vec::new(), Vec::new());
-    while record_follows(window, position, limit)? {
-        let Some((entry, record, len)) = read_record(window, position, limit, shift)? else {
-            return Err(invalid(format!(
-                "the central directory of the ZIP archive is corrupt at entry {}",
-                entries.len()
-            )));
-        };
-        entries.push(entry);
-        records.push(record);
-        position += len as u64;
-    }
-    if (entries.len() as u64) < end.entry_count {
-        return Err(invalid(format!(
-            "the central directory of the ZIP archive holds {} entries where {} are stated",
-            entries.len(),
-            end.entry_count
-        )));
-    }
-    Ok((entries, records))
-}
-
-fn read_record<R: Read + Seek>(
-    window: &mut Window<'_, R>,
-    position: u64,
-    limit: u64,
-    shift: u64,
-) -> io::Result<Option<(ZipEntry, Record, usize)>> {
-    let header = window.get(position, CENTRAL_HEADER_LEN, limit)?;
-    let Some(len) = header.and_then(record_len) else {
-        return Ok(None);
-    };
-    let record = window.get(position, len, limit)?;
-    let parsed = record.and_then(|record| parse_entry(record, shift));
-    Ok(parsed.map(|(entry, record)| (entry, record, len)))
 }
 
 fn record_len(header: &[u8]) -> Option<usize> {

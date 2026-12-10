@@ -34,19 +34,20 @@ pub struct ZipWriter<W: Write> {
     output: Output<W>,
     central_directory: Vec<u8>,
     entry_count: u16,
-    deflater: Compress,
     pending: Vec<u8>,
     crc: crc32fast::Hasher,
     open: Option<OpenFile>,
     broken: bool,
 }
 
-/// The archive bytes on their way out, gathered into large writes.
+/// The archive bytes on their way out, gathered into large writes, and the compressor that
+/// produces the entry data among them.
 #[derive(Debug)]
 struct Output<W> {
     inner: W,
     buffer: Vec<u8>,
     offset: u64,
+    deflater: Compress,
 }
 
 #[derive(Debug)]
@@ -79,10 +80,10 @@ impl<W: Write> ZipWriter<W> {
                 inner,
                 buffer: Vec::with_capacity(OUTPUT_BUFFER_LEN),
                 offset: 0,
+                deflater: Compress::new(Compression::new(COMPRESSION_LEVEL), false),
             },
             central_directory: Vec::new(),
             entry_count: 0,
-            deflater: Compress::new(Compression::new(COMPRESSION_LEVEL), false),
             pending: Vec::with_capacity(INPUT_BUFFER_LEN),
             crc: crc32fast::Hasher::new(),
             open: None,
@@ -111,7 +112,7 @@ impl<W: Write> ZipWriter<W> {
         };
         self.commit(|writer| {
             writer.output.emit(&header.local())?;
-            writer.deflater.reset();
+            writer.output.deflater.reset();
             let data_offset = writer.output.offset;
             writer.open = Some(OpenFile {
                 header,
@@ -132,7 +133,7 @@ impl<W: Write> ZipWriter<W> {
         };
         self.commit(|writer| {
             writer.compress_pending()?;
-            writer.output.deflate(&mut writer.deflater, &[], true)?;
+            writer.output.deflate(&[], true)?;
             header.crc32 = std::mem::take(&mut writer.crc).finalize();
             header.compressed_size =
                 classic(writer.output.offset - data_offset).ok_or_else(|| header.too_large())?;
@@ -246,21 +247,14 @@ impl<W: Write> ZipWriter<W> {
 
     fn compress_pending(&mut self) -> io::Result<()> {
         self.crc.update(&self.pending);
-        let result = self
-            .output
-            .deflate(&mut self.deflater, &self.pending, false);
+        let result = self.output.deflate(&self.pending, false);
         self.pending.clear();
         result
     }
 }
 
 impl<W: Write> Output<W> {
-    fn deflate(
-        &mut self,
-        deflater: &mut Compress,
-        mut input: &[u8],
-        finish: bool,
-    ) -> io::Result<()> {
+    fn deflate(&mut self, mut input: &[u8], finish: bool) -> io::Result<()> {
         let flush = if finish {
             FlushCompress::Finish
         } else {
@@ -270,6 +264,7 @@ impl<W: Write> Output<W> {
             if self.buffer.len() == self.buffer.capacity() {
                 self.drain()?;
             }
+            let deflater = &mut self.deflater;
             let (consumed_before, produced_before) = (deflater.total_in(), deflater.total_out());
             let status = deflater
                 .compress_vec(input, &mut self.buffer, flush)
@@ -335,7 +330,7 @@ impl<W: Write> Write for ZipWriter<W> {
                 writer.pending.extend_from_slice(buffer);
             } else {
                 writer.crc.update(buffer);
-                writer.output.deflate(&mut writer.deflater, buffer, false)?;
+                writer.output.deflate(buffer, false)?;
             }
             Ok(buffer.len())
         })
