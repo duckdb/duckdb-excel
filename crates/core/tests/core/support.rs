@@ -121,12 +121,13 @@ pub fn fixture(name: &str) -> String {
 /// The directory, among the fixtures, of the workbooks that `handmade.rs` makes.
 pub const HANDMADE: &str = "handmade";
 
-fn collect_workbooks(directory: &Path, found: &mut Vec<String>) {
+fn collect_workbooks(directory: &Path) -> Vec<String> {
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(directory).expect("a readable directory") {
         let path = entry.expect("a directory entry").path();
         if path.is_dir() {
             if !path.ends_with(HANDMADE) {
-                collect_workbooks(&path, found);
+                found.extend(collect_workbooks(&path));
             }
         } else if path
             .extension()
@@ -135,12 +136,12 @@ fn collect_workbooks(directory: &Path, found: &mut Vec<String>) {
             found.push(path.to_str().expect("a UTF-8 path").to_owned());
         }
     }
+    found
 }
 
 /// The fixtures that spreadsheet programs and other libraries wrote, sorted.
 pub fn produced_fixtures() -> Vec<String> {
-    let mut found = Vec::new();
-    collect_workbooks(Path::new(&fixture("")), &mut found);
+    let mut found = collect_workbooks(Path::new(&fixture("")));
     found.sort();
     found
 }

@@ -100,7 +100,7 @@ impl<S: StringSink> XmlHandler for SharedStringsParser<S> {
     }
 }
 
-impl StringSink for &mut StringTable {
+impl StringSink for StringTable {
     fn unique_count(&mut self, count: usize) {
         self.reserve(count);
     }
@@ -162,10 +162,11 @@ mod tests {
     </sst>"#;
 
     fn table(xml: &str) -> Vec<String> {
-        let mut table = StringTable::new();
+        let mut parser = SharedStringsParser::new(StringTable::new());
         XmlReader::new(xml.as_bytes(), None)
-            .parse_all(&mut SharedStringsParser::new(&mut table))
+            .parse_all(&mut parser)
             .unwrap();
+        let table = parser.sink;
         (0..table.len())
             .map(|index| table.get(index).unwrap().to_owned())
             .collect()

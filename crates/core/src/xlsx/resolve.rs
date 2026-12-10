@@ -260,7 +260,7 @@ fn sniff_header(
         ));
     }
 
-    resolve_shared_strings(&mut header_cells, archive)?;
+    resolve_shared_strings(archive, &mut header_cells)?;
     let columns = header_cells
         .into_iter()
         .zip(&column_cells)
@@ -275,7 +275,7 @@ fn sniff_header(
     Ok((range, columns))
 }
 
-fn resolve_shared_strings(header_cells: &mut [SniffedCell], archive: &mut Archive) -> Result<()> {
+fn resolve_shared_strings(archive: &mut Archive, header_cells: &mut [SniffedCell]) -> Result<()> {
     let shared: Vec<(usize, i64)> = header_cells
         .iter()
         .enumerate()

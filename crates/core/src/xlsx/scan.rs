@@ -149,19 +149,12 @@ pub struct SheetScan {
 
 impl SheetScan {
     /// Opens the workbook, loads its shared strings and opens the sheet; `progress` is the state all workers
-    /// of the scan share, as DuckDB hands it over.
-    fn open(
-        context: &Context,
-        plan: &ScanPlan,
-        progress: Option<&ScanProgress>,
-    ) -> Result<SheetScan> {
-        let progress = progress.ok_or_else(missing_state)?;
+    /// of the scan share.
+    fn open(context: &Context, plan: &ScanPlan, progress: &ScanProgress) -> Result<SheetScan> {
         let mut archive = Archive::open(&FileSystem::new(context)?, &plan.file_path)?;
-        let mut strings = StringTable::new();
-        archive.parse_entry(
-            SHARED_STRINGS_PATH,
-            &mut SharedStringsParser::new(&mut strings),
-        )?;
+        let mut parser = SharedStringsParser::new(StringTable::new());
+        archive.parse_entry(SHARED_STRINGS_PATH, &mut parser)?;
+        let strings = parser.sink;
         if !archive.try_open_entry(&plan.sheet_path)? {
             return Err(invalid_input(format!(
                 "Sheet '{}' not found in xlsx file",
@@ -182,26 +175,23 @@ impl SheetScan {
         Ok(SheetScan { rows, strings })
     }
 
-    /// Writes the next rows of `scan` into `output`, as many as it holds; none when the sheet is exhausted.
+    /// Writes the next rows into `output`, as many as it holds; none when the sheet is exhausted.
     fn exec(
+        &mut self,
         context: &Context,
         plan: &ScanPlan,
-        scan: Option<&mut SheetScan>,
-        progress: Option<&ScanProgress>,
+        progress: &ScanProgress,
         output: &mut DataChunk<'_>,
     ) -> Result<()> {
-        let (Some(scan), Some(progress)) = (scan, progress) else {
-            return Err(missing_state());
-        };
-        scan.rows.read_batch(output.capacity()?)?;
+        self.rows.read_batch(output.capacity()?)?;
         progress
             .position
-            .store(scan.rows.bytes_read(), Ordering::Relaxed);
+            .store(self.rows.bytes_read(), Ordering::Relaxed);
         let emitter = Emitter {
             context,
             plan,
-            batch: scan.rows.batch(),
-            strings: &scan.strings,
+            batch: self.rows.batch(),
+            strings: &self.strings,
         };
         emitter.emit(output)
     }
@@ -229,7 +219,10 @@ impl DataSourceCallbacks for SheetSource {
         output: &mut DataChunk<'_>,
         _exec_info: ExecInfo<'_>,
     ) -> Result<()> {
-        SheetScan::exec(context, bind_data, local_state, global_state, output)
+        let (Some(scan), Some(progress)) = (local_state, global_state) else {
+            return Err(missing_state());
+        };
+        scan.exec(context, bind_data, progress, output)
     }
 }
 
@@ -252,7 +245,8 @@ impl DataSourceInitLocalCallbacks for SheetSource {
         global_state: Option<&ScanProgress>,
         _info: InitLocalInfo<'_>,
     ) -> Result<SheetScan> {
-        SheetScan::open(context, bind_data, global_state)
+        let progress = global_state.ok_or_else(missing_state)?;
+        SheetScan::open(context, bind_data, progress)
     }
 }
 
