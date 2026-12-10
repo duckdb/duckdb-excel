@@ -136,6 +136,10 @@ pub(crate) fn integer_digits(value: f64) -> i64 {
     digits
 }
 
+const ZERO: i32 = b'0' as i32;
+const NINE: i32 = b'9' as i32;
+const POINT: i32 = b'.' as i32;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Notation {
     Exponential,
@@ -148,10 +152,6 @@ pub(crate) fn double_to_string(
     decimals: i32,
     erase_trailing_zeros: bool,
 ) -> Vec<u8> {
-    const ZERO: i32 = b'0' as i32;
-    const NINE: i32 = b'9' as i32;
-    const POINT: i32 = b'.' as i32;
-
     if value.is_nan() {
         return b"NaN".to_vec();
     }
@@ -220,24 +220,8 @@ pub(crate) fn double_to_string(
                         }
                         buffer.push(ZERO);
                     } else {
-                        for position in (0..buffer.len()).rev() {
-                            let unit = buffer[position];
-                            if unit == POINT {
-                                continue;
-                            }
-                            if unit != NINE {
-                                buffer[position] = unit.wrapping_add(1);
-                                break;
-                            }
-                            buffer[position] = ZERO;
-                            if position == 0 {
-                                if fixed {
-                                    buffer.insert(0, ZERO + 1);
-                                } else {
-                                    buffer[0] = ZERO + 1;
-                                    exponent += 1;
-                                }
-                            }
+                        if carry(&mut buffer, fixed) {
+                            exponent += 1;
                         }
                         buffer.push(ZERO);
                     }
@@ -279,22 +263,11 @@ pub(crate) fn double_to_string(
             buffer.pop();
         }
     }
-
     if !fixed {
         if buffer.is_empty() {
             buffer.push(ZERO + 1);
         }
-        buffer.push(i32::from(b'E'));
-        if exponent < 0 {
-            exponent = -exponent;
-            buffer.push(i32::from(b'-'));
-        } else {
-            buffer.push(i32::from(b'+'));
-        }
-        buffer.push(ZERO + exponent / 100);
-        exponent %= 100;
-        buffer.push(ZERO + exponent / 10);
-        buffer.push(ZERO + exponent % 10);
+        push_exponent(&mut buffer, exponent);
     }
     // A "digit" of a negative value that comes out as NUL ends the result.
     buffer
@@ -302,6 +275,43 @@ pub(crate) fn double_to_string(
         .take_while(|&&unit| unit != 0)
         .map(|&unit| unit as u8)
         .collect()
+}
+
+fn carry(buffer: &mut Vec<i32>, fixed: bool) -> bool {
+    for position in (0..buffer.len()).rev() {
+        let unit = buffer[position];
+        if unit == POINT {
+            continue;
+        }
+        if unit != NINE {
+            buffer[position] = unit.wrapping_add(1);
+            return false;
+        }
+        buffer[position] = ZERO;
+        if position == 0 {
+            if fixed {
+                buffer.insert(0, ZERO + 1);
+            } else {
+                buffer[0] = ZERO + 1;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn push_exponent(buffer: &mut Vec<i32>, mut exponent: i32) {
+    buffer.push(i32::from(b'E'));
+    if exponent < 0 {
+        exponent = -exponent;
+        buffer.push(i32::from(b'-'));
+    } else {
+        buffer.push(i32::from(b'+'));
+    }
+    buffer.push(ZERO + exponent / 100);
+    exponent %= 100;
+    buffer.push(ZERO + exponent / 10);
+    buffer.push(ZERO + exponent % 10);
 }
 
 #[cfg(test)]

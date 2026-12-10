@@ -197,28 +197,14 @@ fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatErro
                     break;
                 }
                 _ if token.is_ascii_alphabetic() => {
-                    let Some(mut keyword) = Keyword::at_start_of(&format[start..]) else {
+                    let Some(keyword) = Keyword::at_start_of(&format[start..]) else {
                         symbol.push(token);
                         state = State::Word;
                         continue;
                     };
-                    let length = keyword.spelling().len();
-                    symbol.extend_from_slice(&format[start..start + length]);
-                    *position = start + length;
-                    // An E is the exponent of a scientific format if a sign or a digit follows.
-                    if keyword == Keyword::EraYear {
-                        match format.at(*position)? {
-                            sign @ (b'+' | b'-') => {
-                                symbol.push(sign);
-                                keyword = Keyword::Exponent;
-                                *position += 1;
-                            }
-                            b'0' | b'#' => keyword = Keyword::Exponent,
-                            _ => {}
-                        }
-                    }
-                    kind = SymbolKind::Keyword(keyword);
-                    break;
+                    let (symbol, end) = keyword_symbol(format, start, keyword)?;
+                    *position = end;
+                    return Ok(symbol);
                 }
                 _ => {
                     kind = if token.is_ascii_digit() {
@@ -251,18 +237,9 @@ fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatErro
                     continue;
                 }
                 // The slash of a split "A/P" or "AM/PM" stays in the word.
-                if token == b'/' && matches!(format.at(*position)?, b'P' | b'p') {
-                    let is_am_pm = match symbol.as_slice() {
-                        [b'A' | b'a'] => true,
-                        [b'A' | b'a', b'M' | b'm'] => {
-                            matches!(format.at(*position + 1)?, b'M' | b'm')
-                        }
-                        _ => false,
-                    };
-                    if is_am_pm {
-                        symbol.push(token);
-                        continue;
-                    }
+                if token == b'/' && is_split_am_pm(&symbol, format, *position)? {
+                    symbol.push(token);
+                    continue;
                 }
                 *position = start;
                 break;
@@ -273,6 +250,75 @@ fn next_symbol(format: &[u8], position: &mut usize) -> Result<Symbol, FormatErro
         kind = SymbolKind::String;
     }
     Ok(Symbol { kind, text: symbol })
+}
+
+fn keyword_symbol(
+    format: &[u8],
+    start: usize,
+    mut keyword: Keyword,
+) -> Result<(Symbol, usize), FormatError> {
+    let mut position = start + keyword.spelling().len();
+    let mut text = format[start..position].to_vec();
+    // An E is the exponent of a scientific format if a sign or a digit follows.
+    if keyword == Keyword::EraYear {
+        match format.at(position)? {
+            sign @ (b'+' | b'-') => {
+                text.push(sign);
+                keyword = Keyword::Exponent;
+                position += 1;
+            }
+            b'0' | b'#' => keyword = Keyword::Exponent,
+            _ => {}
+        }
+    }
+    let kind = SymbolKind::Keyword(keyword);
+    Ok((Symbol { kind, text }, position))
+}
+
+fn is_split_am_pm(word: &[u8], format: &[u8], after_slash: usize) -> Result<bool, FormatError> {
+    if !matches!(format.at(after_slash)?, b'P' | b'p') {
+        return Ok(false);
+    }
+    Ok(match word {
+        [b'A' | b'a'] => true,
+        [b'A' | b'a', b'M' | b'm'] => matches!(format.at(after_slash + 1)?, b'M' | b'm'),
+        _ => false,
+    })
+}
+
+fn push_literal(format: &mut Text, text: &[u8], format_type: FormatType) {
+    match *text {
+        // Simple escapes lose their backslash where it has no function.
+        [b'\\', escaped @ (b'+' | b'-')] => format.push(escaped),
+        [b'\\', escaped @ (b' ' | b'.' | b'/')] => {
+            let keeps_backslash = match escaped {
+                b'.' => !format_type.has_date() || format_type.has_time(),
+                b'/' => format_type.has_date(),
+                _ => false,
+            } || format_type == FormatType::Fraction;
+            if keeps_backslash {
+                format.extend_from_slice(text);
+            } else {
+                format.push(escaped);
+            }
+        }
+        _ => format.extend_from_slice(text),
+    }
+}
+
+fn time_keyword_part(keyword: Keyword, is_time: bool) -> Option<bool> {
+    match keyword {
+        Keyword::AmPm
+        | Keyword::AP
+        | Keyword::Minute
+        | Keyword::Minute2
+        | Keyword::Hour
+        | Keyword::Hour2
+        | Keyword::Second
+        | Keyword::Second2 => Some(true),
+        _ if !is_time && keyword.is_date() => Some(false),
+        _ => None,
+    }
 }
 
 impl FormatScanner {
@@ -505,155 +551,37 @@ impl FormatScanner {
     }
 
     fn scan_type(&mut self) -> Result<u16, FormatError> {
-        use FormatType::{
-            Currency, Date, DateTime, Defined, Fraction, Number, Percent, Scientific, Text, Time,
-            Undefined,
-        };
+        use FormatType::{Currency, Defined, Number, Undefined};
         self.position = 0;
         let mut have_general = false;
         let mut have_digits = false;
 
         let mut index = self.skip_strings(0);
         while index < self.count() {
-            let mut match_bracket = false;
-            let new_type = if let Some(keyword) = self.keyword(index) {
-                match keyword {
-                    Keyword::Exponent => Scientific,
-                    Keyword::AmPm
-                    | Keyword::AP
-                    | Keyword::Hour
-                    | Keyword::Hour2
-                    | Keyword::Second
-                    | Keyword::Second2 => Time,
-                    Keyword::Month | Keyword::Month2 => {
-                        // Minutes follow hours, precede seconds or open an elapsed time bracket.
-                        let is_minute = matches!(
-                            self.previous_keyword(index),
-                            Some(Keyword::Hour | Keyword::Hour2)
-                        ) || matches!(
-                            self.next_keyword(index),
-                            Some(Keyword::Second | Keyword::Second2)
-                        ) || self.previous_char(index) == b'[';
-                        if is_minute {
-                            let minute = if keyword == Keyword::Month {
-                                Keyword::Minute
-                            } else {
-                                Keyword::Minute2
-                            };
-                            self.set_kind(index, SymbolKind::Keyword(minute));
-                            Time
-                        } else {
-                            Date
-                        }
-                    }
-                    Keyword::BankSymbol => Currency,
-                    Keyword::General => {
-                        have_general = true;
-                        Number
-                    }
-                    Keyword::Minute | Keyword::Minute2 => Undefined,
-                    _ => Date,
-                }
+            let (new_type, opens_bracket) = if let Some(keyword) = self.keyword(index) {
+                have_general |= keyword == Keyword::General;
+                (self.keyword_type(index, keyword), false)
             } else {
-                match self.first(index)? {
-                    b'#' | b'?' => {
-                        have_digits = true;
-                        Number
-                    }
-                    b'0' => {
-                        if self.info.format_type.has_time() {
-                            if !self.is_100sec_zero(index, self.has_decimal_separator) {
-                                return Ok(self.position);
-                            }
-                            self.has_decimal_separator = true;
-                            Time
-                        } else {
-                            have_digits = true;
-                            Number
-                        }
-                    }
-                    b'%' => Percent,
-                    b'/' => Fraction,
-                    b'[' => {
-                        let bracketed = if index + 1 < self.count()
-                            && self.kind(index + 1) == SymbolKind::String
-                        {
-                            self.text(index + 1).first().copied()
-                        } else {
-                            None
-                        };
-                        match bracketed {
-                            Some(b'$') => {
-                                match_bracket = true;
-                                Currency
-                            }
-                            Some(b'~') => {
-                                match_bracket = true;
-                                Date
-                            }
-                            _ => match self.next_keyword(index) {
-                                Some(
-                                    Keyword::Hour
-                                    | Keyword::Hour2
-                                    | Keyword::Month
-                                    | Keyword::Month2
-                                    | Keyword::Second
-                                    | Keyword::Second2,
-                                ) => Time,
-                                _ => return Ok(self.position),
-                            },
-                        }
-                    }
-                    b'@' => Text,
-                    _ => {
-                        if self.is(index, locale::TIME_100SEC_SEPARATOR) {
-                            self.has_decimal_separator = true;
-                        }
-                        Undefined
-                    }
-                }
+                let Some((new_type, opens_bracket)) = self.delimiter_type(index)? else {
+                    return Ok(self.position);
+                };
+                // Of the delimiters only digit placeholders make a number.
+                have_digits |= new_type == Number;
+                (new_type, opens_bracket)
             };
-
-            let scanned = self.info.format_type;
-            let is_date_separator = self.is(index, locale::DATE_SEPARATOR);
-            let is_time_separator = self.is(index, locale::TIME_SEPARATOR);
-            self.info.format_type = match (scanned, new_type) {
-                (Undefined, _) => new_type,
-                (Text, _) | (_, Text) => Text,
-                (_, Undefined) => scanned,
-                _ if scanned == new_type => scanned,
-                (Date, Time) | (Time, Date) => DateTime,
-                (Date | Time | DateTime, Fraction) => scanned,
-                (DateTime, Date | Time) => scanned,
-                (Date | Time | DateTime, _) if self.has_currency => Undefined,
-                (Date, _) if is_date_separator => scanned,
-                (Time, _) if is_time_separator => scanned,
-                (DateTime, _) if is_date_separator || is_time_separator => scanned,
-                (Date | Time | DateTime, _) => return Ok(self.position),
-                (Percent | Scientific | Fraction, Number) => scanned,
-                (Percent | Scientific | Fraction, _) => return Ok(self.position),
-                (Number, Scientific | Percent | Fraction | Currency) => new_type,
-                (Number, _) if self.has_currency => Undefined,
-                (Number, _) => return Ok(self.position),
-                _ => scanned,
+            let Some(format_type) = self.combined_type(index, new_type) else {
+                return Ok(self.position);
             };
+            self.info.format_type = format_type;
 
             self.advance(index);
             index += 1;
             // Nothing inside [$...] or [~...] takes part in the type detection.
-            if match_bracket {
-                while match_bracket && index < self.count() {
-                    if self.kind(index) == SymbolKind::Delimiter && self.first(index)? == b']' {
-                        match_bracket = false;
-                    } else {
-                        self.set_kind(index, SymbolKind::String);
-                    }
-                    self.advance(index);
-                    index += 1;
-                }
-                if match_bracket {
+            if opens_bracket {
+                let Some(after) = self.skip_bracket_content(index)? else {
                     return Ok(self.position);
-                }
+                };
+                index = after;
             }
             index = self.skip_strings(index);
         }
@@ -670,6 +598,140 @@ impl FormatScanner {
             self.info.format_type = Defined;
         }
         Ok(0)
+    }
+
+    fn keyword_type(&mut self, index: usize, keyword: Keyword) -> FormatType {
+        use FormatType::{Currency, Date, Number, Scientific, Time, Undefined};
+        match keyword {
+            Keyword::Exponent => Scientific,
+            Keyword::AmPm
+            | Keyword::AP
+            | Keyword::Hour
+            | Keyword::Hour2
+            | Keyword::Second
+            | Keyword::Second2 => Time,
+            Keyword::Month | Keyword::Month2 => {
+                // Minutes follow hours, precede seconds or open an elapsed time bracket.
+                let is_minute = matches!(
+                    self.previous_keyword(index),
+                    Some(Keyword::Hour | Keyword::Hour2)
+                ) || matches!(
+                    self.next_keyword(index),
+                    Some(Keyword::Second | Keyword::Second2)
+                ) || self.previous_char(index) == b'[';
+                if is_minute {
+                    let minute = if keyword == Keyword::Month {
+                        Keyword::Minute
+                    } else {
+                        Keyword::Minute2
+                    };
+                    self.set_kind(index, SymbolKind::Keyword(minute));
+                    Time
+                } else {
+                    Date
+                }
+            }
+            Keyword::BankSymbol => Currency,
+            Keyword::General => Number,
+            Keyword::Minute | Keyword::Minute2 => Undefined,
+            _ => Date,
+        }
+    }
+
+    fn delimiter_type(&mut self, index: usize) -> Result<Option<(FormatType, bool)>, FormatError> {
+        use FormatType::{Currency, Date, Fraction, Number, Percent, Text, Time, Undefined};
+        let format_type = match self.first(index)? {
+            b'#' | b'?' => Number,
+            b'0' => {
+                if self.info.format_type.has_time() {
+                    if !self.is_100sec_zero(index, self.has_decimal_separator) {
+                        return Ok(None);
+                    }
+                    self.has_decimal_separator = true;
+                    Time
+                } else {
+                    Number
+                }
+            }
+            b'%' => Percent,
+            b'/' => Fraction,
+            b'[' => {
+                let bracketed =
+                    if index + 1 < self.count() && self.kind(index + 1) == SymbolKind::String {
+                        self.text(index + 1).first().copied()
+                    } else {
+                        None
+                    };
+                match bracketed {
+                    Some(b'$') => return Ok(Some((Currency, true))),
+                    Some(b'~') => return Ok(Some((Date, true))),
+                    _ => match self.next_keyword(index) {
+                        Some(
+                            Keyword::Hour
+                            | Keyword::Hour2
+                            | Keyword::Month
+                            | Keyword::Month2
+                            | Keyword::Second
+                            | Keyword::Second2,
+                        ) => Time,
+                        _ => return Ok(None),
+                    },
+                }
+            }
+            b'@' => Text,
+            _ => {
+                if self.is(index, locale::TIME_100SEC_SEPARATOR) {
+                    self.has_decimal_separator = true;
+                }
+                Undefined
+            }
+        };
+        Ok(Some((format_type, false)))
+    }
+
+    fn combined_type(&self, index: usize, new_type: FormatType) -> Option<FormatType> {
+        use FormatType::{
+            Currency, Date, DateTime, Fraction, Number, Percent, Scientific, Text, Time, Undefined,
+        };
+        let scanned = self.info.format_type;
+        let is_date_separator = self.is(index, locale::DATE_SEPARATOR);
+        let is_time_separator = self.is(index, locale::TIME_SEPARATOR);
+        let format_type = match (scanned, new_type) {
+            (Undefined, _) => new_type,
+            (Text, _) | (_, Text) => Text,
+            (_, Undefined) => scanned,
+            _ if scanned == new_type => scanned,
+            (Date, Time) | (Time, Date) => DateTime,
+            (Date | Time | DateTime, Fraction) => scanned,
+            (DateTime, Date | Time) => scanned,
+            (Date | Time | DateTime, _) if self.has_currency => Undefined,
+            (Date, _) if is_date_separator => scanned,
+            (Time, _) if is_time_separator => scanned,
+            (DateTime, _) if is_date_separator || is_time_separator => scanned,
+            (Date | Time | DateTime, _) => return None,
+            (Percent | Scientific | Fraction, Number) => scanned,
+            (Percent | Scientific | Fraction, _) => return None,
+            (Number, Scientific | Percent | Fraction | Currency) => new_type,
+            (Number, _) if self.has_currency => Undefined,
+            (Number, _) => return None,
+            _ => scanned,
+        };
+        Some(format_type)
+    }
+
+    fn skip_bracket_content(&mut self, mut index: usize) -> Result<Option<usize>, FormatError> {
+        while index < self.count() {
+            let closes = self.kind(index) == SymbolKind::Delimiter && self.first(index)? == b']';
+            if !closes {
+                self.set_kind(index, SymbolKind::String);
+            }
+            self.advance(index);
+            index += 1;
+            if closes {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
     }
 
     fn insert_symbol(&mut self, index: usize, kind: SymbolKind, text: &[u8]) -> Option<usize> {
@@ -744,8 +806,7 @@ impl FormatScanner {
     }
 
     fn final_scan_number(&mut self) -> Result<bool, FormatError> {
-        let format_type = self.info.format_type;
-        let is_fraction = format_type == FormatType::Fraction;
+        let is_fraction = self.info.format_type == FormatType::Fraction;
         self.number_index = 0;
         self.digit_counter = 0;
         while self.number_index < self.count() {
@@ -760,61 +821,16 @@ impl FormatScanner {
                     self.number_index += 1;
                 }
                 kind @ (SymbolKind::String | SymbolKind::Keyword(_)) => {
-                    if format_type == FormatType::Scientific
-                        && kind == SymbolKind::Keyword(Keyword::Exponent)
-                    {
-                        if self.has_exponent {
-                            return Ok(true);
-                        }
-                        self.has_exponent = true;
-                        self.exponent_position = self.number_index;
-                        if self.has_decimal_separator {
-                            self.info.count_post = self.digit_counter;
-                        } else {
-                            self.info.count_pre = self.digit_counter;
-                        }
-                        self.digit_counter = 0;
-                        self.set_kind(self.number_index, SymbolKind::Exponent);
-                    } else if is_fraction && self.first(self.number_index)? == b' ' {
-                        if !self.has_blank && !self.has_fraction {
-                            if self.has_decimal_separator && self.digit_counter > 0 {
-                                return Ok(true);
-                            }
-                            self.has_blank = true;
-                            self.blank_position = self.number_index;
-                            self.info.count_pre = self.digit_counter;
-                            self.digit_counter = 0;
-                        }
-                        self.set_kind(self.number_index, SymbolKind::FractionBlank);
-                    } else {
-                        self.set_kind(self.number_index, SymbolKind::String);
+                    if self.final_scan_number_word(kind)? {
+                        return Ok(true);
                     }
-                    self.advance(self.number_index);
-                    self.number_index += 1;
                 }
                 SymbolKind::Delimiter => {
                     if self.final_scan_delimiter()? {
                         return Ok(true);
                     }
                 }
-                SymbolKind::Digit if is_fraction => {
-                    // Literal digits are a fixed denominator.
-                    let mut digits = self.text(self.number_index).to_vec();
-                    self.advance(self.number_index);
-                    self.number_index += 1;
-                    self.digit_counter = self.digit_counter.wrapping_add(1);
-                    while self.number_index < self.count()
-                        && (self.kind(self.number_index) == SymbolKind::Digit
-                            || self.first(self.number_index)? == b'0')
-                    {
-                        self.set_kind(self.number_index, SymbolKind::Digit);
-                        digits.extend_from_slice(self.text(self.number_index));
-                        self.advance(self.number_index);
-                        self.digit_counter = self.digit_counter.wrapping_add(1);
-                        self.number_index += 1;
-                    }
-                    self.info.exp_val = digits.parse_decimal()? as u32;
-                }
+                SymbolKind::Digit if is_fraction => self.final_scan_fixed_denominator()?,
                 _ => {
                     self.advance(self.number_index);
                     self.number_index += 1;
@@ -822,6 +838,68 @@ impl FormatScanner {
             }
         }
 
+        self.store_digit_count();
+        if self.info.thousand && !self.insert_group_separators(self.number_index) {
+            return Ok(true);
+        }
+
+        self.merge_digit_runs();
+        Ok(false)
+    }
+
+    fn final_scan_number_word(&mut self, kind: SymbolKind) -> Result<bool, FormatError> {
+        if self.info.format_type == FormatType::Scientific
+            && kind == SymbolKind::Keyword(Keyword::Exponent)
+        {
+            if self.has_exponent {
+                return Ok(true);
+            }
+            self.has_exponent = true;
+            self.exponent_position = self.number_index;
+            if self.has_decimal_separator {
+                self.info.count_post = self.digit_counter;
+            } else {
+                self.info.count_pre = self.digit_counter;
+            }
+            self.digit_counter = 0;
+            self.set_kind(self.number_index, SymbolKind::Exponent);
+        } else if self.info.format_type == FormatType::Fraction
+            && self.first(self.number_index)? == b' '
+        {
+            if self.blank_before_fraction() {
+                return Ok(true);
+            }
+            self.set_kind(self.number_index, SymbolKind::FractionBlank);
+        } else {
+            self.set_kind(self.number_index, SymbolKind::String);
+        }
+        self.advance(self.number_index);
+        self.number_index += 1;
+        Ok(false)
+    }
+
+    fn final_scan_fixed_denominator(&mut self) -> Result<(), FormatError> {
+        // Literal digits are a fixed denominator.
+        let mut digits = self.text(self.number_index).to_vec();
+        self.advance(self.number_index);
+        self.number_index += 1;
+        self.digit_counter = self.digit_counter.wrapping_add(1);
+        while self.number_index < self.count()
+            && (self.kind(self.number_index) == SymbolKind::Digit
+                || self.first(self.number_index)? == b'0')
+        {
+            self.set_kind(self.number_index, SymbolKind::Digit);
+            digits.extend_from_slice(self.text(self.number_index));
+            self.advance(self.number_index);
+            self.digit_counter = self.digit_counter.wrapping_add(1);
+            self.number_index += 1;
+        }
+        self.info.exp_val = digits.parse_decimal()? as u32;
+        Ok(())
+    }
+
+    fn store_digit_count(&mut self) {
+        let is_fraction = self.info.format_type == FormatType::Fraction;
         if is_fraction {
             if self.has_fraction {
                 self.info.count_exp = self.digit_counter;
@@ -837,11 +915,9 @@ impl FormatScanner {
         } else {
             self.info.count_pre = self.digit_counter;
         }
+    }
 
-        if self.info.thousand && !self.insert_group_separators(self.number_index) {
-            return Ok(true);
-        }
-
+    fn merge_digit_runs(&mut self) {
         // Adjacent digit placeholders become one symbol.
         let mut index = 0;
         while index < self.count() {
@@ -855,7 +931,6 @@ impl FormatScanner {
             }
             index += 1;
         }
-        Ok(false)
     }
 
     fn insert_group_separators(&mut self, end: usize) -> bool {
@@ -906,174 +981,25 @@ impl FormatScanner {
     }
 
     fn final_scan_delimiter(&mut self) -> Result<bool, FormatError> {
-        let format_type = self.info.format_type;
-        let is_fraction = format_type == FormatType::Fraction;
+        let is_fraction = self.info.format_type == FormatType::Fraction;
         let here = self.first(self.number_index)?;
         match here {
-            _ if is_digit_placeholder(here) => {
-                if self.info.thousand_count > 0 {
-                    return Ok(true);
-                }
-                loop {
-                    self.set_kind(self.number_index, SymbolKind::Digit);
-                    self.advance(self.number_index);
-                    self.number_index += 1;
-                    self.digit_counter = self.digit_counter.wrapping_add(1);
-                    if self.number_index >= self.count()
-                        || !is_digit_placeholder(self.first(self.number_index)?)
-                    {
-                        break;
-                    }
-                }
-            }
-            b'-' => {
-                // Dashes right after the decimal separator are digit placeholders, as in "0.--".
-                let after_decimal_separator = self.has_decimal_separator
-                    && self.decimal_position + 1 == self.number_index
-                    && self.kind(self.decimal_position) == SymbolKind::DecimalSeparator;
-                if after_decimal_separator {
-                    let target = self.number_index;
-                    self.set_kind(target, SymbolKind::Digit);
-                    self.advance(target);
-                    self.number_index += 1;
-                    self.digit_counter = self.digit_counter.wrapping_add(1);
-                    while self.number_index < self.count() && self.first(self.number_index)? == b'-'
-                    {
-                        // In currency formats the last of more than two dashes is a minus sign.
-                        if format_type == FormatType::Currency
-                            && self.text(target).len() >= 2
-                            && (self.number_index == self.count() - 1
-                                || self.first(self.number_index + 1)? != b'-')
-                        {
-                            break;
-                        }
-                        self.advance(self.number_index);
-                        self.merge_into(target, self.number_index);
-                        self.digit_counter = self.digit_counter.wrapping_add(1);
-                        self.number_index += 1;
-                    }
-                } else {
-                    self.set_kind(self.number_index, SymbolKind::String);
-                    self.advance(self.number_index);
-                    self.number_index += 1;
-                }
-            }
+            _ if is_digit_placeholder(here) => self.final_scan_digits(),
+            b'-' => self.final_scan_dashes(),
             locale::THOUSAND_SEPARATOR => {
-                let previous = self.previous_char(self.number_index);
-                let after_digit = self.number_index > 0 && matches!(previous, b'#' | b'0');
-                if self.has_exponent || self.has_blank || self.has_fraction {
-                    self.advance(self.number_index);
-                    self.drop_symbol(self.number_index);
-                    self.number_index += 1;
-                } else if after_digit
-                    && self.number_index + 1 < self.count()
-                    && matches!(self.next_char(self.number_index), b'#' | b'0')
-                {
-                    // Between digits: grouping is wanted, the separators are placed afterwards.
-                    self.advance(self.number_index);
-                    self.info.thousand = true;
-                    self.drop_symbol(self.number_index);
-                    self.number_index += 1;
-                } else if after_digit
-                    && self.previous_kind(self.number_index) == SymbolKind::Digit
-                    && self.info.thousand_count < GENERAL_IN_FORMAT
-                {
-                    // Trailing separators divide the value by thousands.
-                    loop {
-                        self.info.thousand_count += 1;
-                        self.set_kind(self.number_index, SymbolKind::ThousandSeparator);
-                        self.advance(self.number_index);
-                        self.number_index += 1;
-                        if !self.is(self.number_index, locale::THOUSAND_SEPARATOR) {
-                            break;
-                        }
-                    }
-                } else {
-                    self.final_scan_literal_run(here);
-                }
+                self.final_scan_thousand_separator();
+                Ok(false)
             }
-            locale::DECIMAL_SEPARATOR => {
-                if self.has_blank || self.has_fraction {
-                    return Ok(true);
-                } else if self.has_exponent {
-                    self.advance(self.number_index);
-                    self.drop_symbol(self.number_index);
-                    self.number_index += 1;
-                } else if self.has_decimal_separator {
-                    self.final_scan_literal_run(here);
-                } else {
-                    self.advance(self.number_index);
-                    self.set_kind(self.number_index, SymbolKind::DecimalSeparator);
-                    self.has_decimal_separator = true;
-                    self.decimal_position = self.number_index;
-                    self.info.count_pre = self.digit_counter;
-                    self.digit_counter = 0;
-                    self.number_index += 1;
-                }
-            }
+            locale::DECIMAL_SEPARATOR => Ok(self.final_scan_decimal_separator()),
+            b' ' if is_fraction => Ok(self.final_scan_fraction_blank()),
             b'\'' | b' ' => {
-                if here == b' ' && is_fraction {
-                    // The blank between integer and fraction; the caller sees it again as a string.
-                    if !self.has_blank && !self.has_fraction {
-                        if self.has_decimal_separator && self.digit_counter > 0 {
-                            return Ok(true);
-                        }
-                        self.has_blank = true;
-                        self.blank_position = self.number_index;
-                        self.info.count_pre = self.digit_counter;
-                        self.digit_counter = 0;
-                    }
-                    self.set_kind(self.number_index, SymbolKind::String);
-                    self.advance(self.number_index);
-                } else {
-                    self.final_scan_literal_run(here);
-                }
+                self.final_scan_literal_run(here);
+                Ok(false)
             }
-            b'/' => {
-                if is_fraction {
-                    if self.number_index == 0
-                        || !matches!(
-                            self.kind(self.number_index - 1),
-                            SymbolKind::Digit | SymbolKind::Empty
-                        )
-                    {
-                        self.position = self.position.max(1);
-                        return Ok(true);
-                    } else if !self.has_fraction
-                        || (self.has_decimal_separator && self.digit_counter > 0)
-                    {
-                        self.has_fraction = true;
-                        self.info.count_post = self.digit_counter;
-                        self.digit_counter = 0;
-                        self.set_kind(self.number_index, SymbolKind::Fraction);
-                        self.advance(self.number_index);
-                        self.number_index += 1;
-                    } else {
-                        return Ok(true);
-                    }
-                } else {
-                    self.set_kind(self.number_index, SymbolKind::String);
-                    self.advance(self.number_index);
-                    self.number_index += 1;
-                }
-            }
-            b'[' => {
-                let opens_currency = format_type == FormatType::Currency
-                    && self.number_index + 1 < self.count()
-                    && self.kind(self.number_index + 1) == SymbolKind::String
-                    && self.first(self.number_index + 1)? == b'$';
-                if opens_currency {
-                    if self.final_scan_currency()? {
-                        return Ok(true);
-                    }
-                } else {
-                    self.set_kind(self.number_index, SymbolKind::String);
-                    self.advance(self.number_index);
-                    self.number_index += 1;
-                }
-            }
+            b'/' if is_fraction => Ok(self.final_scan_fraction_slash()),
+            b'[' if self.opens_currency()? => self.final_scan_currency(),
             _ => {
-                let kind = if format_type == FormatType::Percent && here == b'%' {
+                let kind = if self.info.format_type == FormatType::Percent && here == b'%' {
                     SymbolKind::Percent
                 } else {
                     SymbolKind::String
@@ -1081,9 +1007,169 @@ impl FormatScanner {
                 self.set_kind(self.number_index, kind);
                 self.advance(self.number_index);
                 self.number_index += 1;
+                Ok(false)
+            }
+        }
+    }
+
+    fn final_scan_digits(&mut self) -> Result<bool, FormatError> {
+        if self.info.thousand_count > 0 {
+            return Ok(true);
+        }
+        loop {
+            self.set_kind(self.number_index, SymbolKind::Digit);
+            self.advance(self.number_index);
+            self.number_index += 1;
+            self.digit_counter = self.digit_counter.wrapping_add(1);
+            if self.number_index >= self.count()
+                || !is_digit_placeholder(self.first(self.number_index)?)
+            {
+                break;
             }
         }
         Ok(false)
+    }
+
+    fn final_scan_dashes(&mut self) -> Result<bool, FormatError> {
+        let format_type = self.info.format_type;
+        // Dashes right after the decimal separator are digit placeholders, as in "0.--".
+        let after_decimal_separator = self.has_decimal_separator
+            && self.decimal_position + 1 == self.number_index
+            && self.kind(self.decimal_position) == SymbolKind::DecimalSeparator;
+        if after_decimal_separator {
+            let target = self.number_index;
+            self.set_kind(target, SymbolKind::Digit);
+            self.advance(target);
+            self.number_index += 1;
+            self.digit_counter = self.digit_counter.wrapping_add(1);
+            while self.number_index < self.count() && self.first(self.number_index)? == b'-' {
+                // In currency formats the last of more than two dashes is a minus sign.
+                if format_type == FormatType::Currency
+                    && self.text(target).len() >= 2
+                    && (self.number_index == self.count() - 1
+                        || self.first(self.number_index + 1)? != b'-')
+                {
+                    break;
+                }
+                self.advance(self.number_index);
+                self.merge_into(target, self.number_index);
+                self.digit_counter = self.digit_counter.wrapping_add(1);
+                self.number_index += 1;
+            }
+        } else {
+            self.set_kind(self.number_index, SymbolKind::String);
+            self.advance(self.number_index);
+            self.number_index += 1;
+        }
+        Ok(false)
+    }
+
+    fn final_scan_thousand_separator(&mut self) {
+        let previous = self.previous_char(self.number_index);
+        let after_digit = self.number_index > 0 && matches!(previous, b'#' | b'0');
+        if self.has_exponent || self.has_blank || self.has_fraction {
+            self.advance(self.number_index);
+            self.drop_symbol(self.number_index);
+            self.number_index += 1;
+        } else if after_digit
+            && self.number_index + 1 < self.count()
+            && matches!(self.next_char(self.number_index), b'#' | b'0')
+        {
+            // Between digits: grouping is wanted, the separators are placed afterwards.
+            self.advance(self.number_index);
+            self.info.thousand = true;
+            self.drop_symbol(self.number_index);
+            self.number_index += 1;
+        } else if after_digit
+            && self.previous_kind(self.number_index) == SymbolKind::Digit
+            && self.info.thousand_count < GENERAL_IN_FORMAT
+        {
+            // Trailing separators divide the value by thousands.
+            loop {
+                self.info.thousand_count += 1;
+                self.set_kind(self.number_index, SymbolKind::ThousandSeparator);
+                self.advance(self.number_index);
+                self.number_index += 1;
+                if !self.is(self.number_index, locale::THOUSAND_SEPARATOR) {
+                    break;
+                }
+            }
+        } else {
+            self.final_scan_literal_run(locale::THOUSAND_SEPARATOR);
+        }
+    }
+
+    fn final_scan_decimal_separator(&mut self) -> bool {
+        if self.has_blank || self.has_fraction {
+            return true;
+        } else if self.has_exponent {
+            self.advance(self.number_index);
+            self.drop_symbol(self.number_index);
+            self.number_index += 1;
+        } else if self.has_decimal_separator {
+            self.final_scan_literal_run(locale::DECIMAL_SEPARATOR);
+        } else {
+            self.advance(self.number_index);
+            self.set_kind(self.number_index, SymbolKind::DecimalSeparator);
+            self.has_decimal_separator = true;
+            self.decimal_position = self.number_index;
+            self.info.count_pre = self.digit_counter;
+            self.digit_counter = 0;
+            self.number_index += 1;
+        }
+        false
+    }
+
+    fn final_scan_fraction_blank(&mut self) -> bool {
+        // The blank between integer and fraction; the caller sees it again as a string.
+        if self.blank_before_fraction() {
+            return true;
+        }
+        self.set_kind(self.number_index, SymbolKind::String);
+        self.advance(self.number_index);
+        false
+    }
+
+    fn blank_before_fraction(&mut self) -> bool {
+        if !self.has_blank && !self.has_fraction {
+            if self.has_decimal_separator && self.digit_counter > 0 {
+                return true;
+            }
+            self.has_blank = true;
+            self.blank_position = self.number_index;
+            self.info.count_pre = self.digit_counter;
+            self.digit_counter = 0;
+        }
+        false
+    }
+
+    fn final_scan_fraction_slash(&mut self) -> bool {
+        if self.number_index == 0
+            || !matches!(
+                self.kind(self.number_index - 1),
+                SymbolKind::Digit | SymbolKind::Empty
+            )
+        {
+            self.position = self.position.max(1);
+            return true;
+        } else if !self.has_fraction || (self.has_decimal_separator && self.digit_counter > 0) {
+            self.has_fraction = true;
+            self.info.count_post = self.digit_counter;
+            self.digit_counter = 0;
+            self.set_kind(self.number_index, SymbolKind::Fraction);
+            self.advance(self.number_index);
+            self.number_index += 1;
+        } else {
+            return true;
+        }
+        false
+    }
+
+    fn opens_currency(&self) -> Result<bool, FormatError> {
+        Ok(self.info.format_type == FormatType::Currency
+            && self.number_index + 1 < self.count()
+            && self.kind(self.number_index + 1) == SymbolKind::String
+            && self.first(self.number_index + 1)? == b'$')
     }
 
     fn final_scan_literal_run(&mut self, byte: u8) {
@@ -1179,32 +1265,15 @@ impl FormatScanner {
                             return Ok(true);
                         }
                         self.has_decimal_separator = true;
-                        let target = index;
-                        self.set_kind(target, SymbolKind::Digit);
-                        index += 1;
-                        self.advance(index);
-                        counter = counter.wrapping_add(1);
-                        while index < self.count() && self.first(index)? == b'0' {
-                            self.advance(index);
-                            self.merge_into(target, index);
-                            counter = counter.wrapping_add(1);
-                            index += 1;
-                        }
+                        let (next, zeros) = self.final_scan_time_zeros(index)?;
+                        index = next;
+                        counter = counter.wrapping_add(zeros);
                     }
                     b'#' | b'?' => return Ok(true),
                     b'[' if is_time => {
-                        if self.info.thousand {
+                        if self.final_scan_elapsed_bracket(index) {
                             return Ok(true);
                         }
-                        self.info.thousand = true;
-                        self.info.thousand_count = match self.next_char(index).to_ascii_uppercase()
-                        {
-                            b'H' => 1,
-                            b'M' => 2,
-                            b'S' => 3,
-                            _ => return Ok(true),
-                        };
-                        self.advance(index);
                         index += 1;
                     }
                     b']' if is_time => {
@@ -1216,43 +1285,15 @@ impl FormatScanner {
                     }
                     _ => {
                         self.advance(index);
-                        let kind = if time_part && self.is(index, locale::TIME_SEPARATOR) {
-                            SymbolKind::TimeSeparator
-                        } else if time_part && self.is(index, locale::TIME_100SEC_SEPARATOR) {
-                            self.has_decimal_separator = true;
-                            SymbolKind::Time100SecSeparator
-                        } else if !time_part && self.is(index, locale::DATE_SEPARATOR) {
-                            SymbolKind::DateSeparator
-                        } else {
-                            SymbolKind::String
-                        };
+                        let kind = self.time_separator_kind(index, time_part);
                         self.set_kind(index, kind);
                         index += 1;
                     }
                 },
                 SymbolKind::Keyword(keyword) => {
-                    let keeps_kind = match keyword {
-                        Keyword::AmPm | Keyword::AP => {
-                            has_am_pm = true;
-                            time_part = true;
-                            true
-                        }
-                        Keyword::Minute
-                        | Keyword::Minute2
-                        | Keyword::Hour
-                        | Keyword::Hour2
-                        | Keyword::Second
-                        | Keyword::Second2 => {
-                            time_part = true;
-                            true
-                        }
-                        _ if !is_time && keyword.is_date() => {
-                            time_part = false;
-                            true
-                        }
-                        _ => false,
-                    };
-                    if keeps_kind {
+                    has_am_pm |= matches!(keyword, Keyword::AmPm | Keyword::AP);
+                    if let Some(is_time_keyword) = time_keyword_part(keyword, is_time) {
+                        time_part = is_time_keyword;
                         self.set_text(index, keyword.spelling());
                     } else {
                         self.set_kind(index, SymbolKind::String);
@@ -1274,60 +1315,56 @@ impl FormatScanner {
         Ok(false)
     }
 
+    fn final_scan_time_zeros(&mut self, index: usize) -> Result<(usize, u16), FormatError> {
+        let target = index;
+        self.set_kind(target, SymbolKind::Digit);
+        let mut index = index + 1;
+        self.advance(index);
+        let mut zeros = 1u16;
+        while index < self.count() && self.first(index)? == b'0' {
+            self.advance(index);
+            self.merge_into(target, index);
+            zeros = zeros.wrapping_add(1);
+            index += 1;
+        }
+        Ok((index, zeros))
+    }
+
+    fn final_scan_elapsed_bracket(&mut self, index: usize) -> bool {
+        if self.info.thousand {
+            return true;
+        }
+        self.info.thousand = true;
+        self.info.thousand_count = match self.next_char(index).to_ascii_uppercase() {
+            b'H' => 1,
+            b'M' => 2,
+            b'S' => 3,
+            _ => return true,
+        };
+        self.advance(index);
+        false
+    }
+
+    fn time_separator_kind(&mut self, index: usize, time_part: bool) -> SymbolKind {
+        if time_part && self.is(index, locale::TIME_SEPARATOR) {
+            SymbolKind::TimeSeparator
+        } else if time_part && self.is(index, locale::TIME_100SEC_SEPARATOR) {
+            self.has_decimal_separator = true;
+            SymbolKind::Time100SecSeparator
+        } else if !time_part && self.is(index, locale::DATE_SEPARATOR) {
+            SymbolKind::DateSeparator
+        } else {
+            SymbolKind::String
+        }
+    }
+
     fn rebuild(&mut self, format: &mut Text) -> Result<(), FormatError> {
-        let format_type = self.info.format_type;
-        let is_currency = format_type == FormatType::Currency;
         format.clear();
         let mut index = 0;
         while index < self.count() {
             match self.kind(index) {
                 SymbolKind::String => {
-                    // Start of the part of the literal, in the format and in the merged symbol,
-                    // that has not been searched for the currency symbol yet.
-                    let mut format_start = format.len();
-                    let mut symbol_start = 0;
-                    let target = index;
-                    loop {
-                        match *self.text(index) {
-                            // Simple escapes lose their backslash where it has no function.
-                            [b'\\', escaped @ (b'+' | b'-')] => format.push(escaped),
-                            [b'\\', escaped @ (b' ' | b'.' | b'/')] => {
-                                let keeps_backslash = match escaped {
-                                    b'.' => !format_type.has_date() || format_type.has_time(),
-                                    b'/' => format_type.has_date(),
-                                    _ => false,
-                                } || format_type == FormatType::Fraction;
-                                if keeps_backslash {
-                                    format.extend_from_slice(self.text(index));
-                                } else {
-                                    format.push(escaped);
-                                }
-                            }
-                            _ => format.extend_from_slice(self.text(index)),
-                        }
-                        let unquoted = self
-                            .symbols
-                            .get_mut(index)
-                            .is_some_and(|symbol| remove_quotes(&mut symbol.text));
-                        if unquoted && is_currency {
-                            self.mark_currency(format, format_start, target, symbol_start)?;
-                            format_start = format.len();
-                            symbol_start = self.text(target).len();
-                            if target != index {
-                                symbol_start += self.text(index).len();
-                            }
-                        }
-                        if target != index {
-                            self.merge_into(target, index);
-                        }
-                        index += 1;
-                        if index >= self.count() || self.kind(index) != SymbolKind::String {
-                            break;
-                        }
-                    }
-                    if is_currency && format_start < format.len() {
-                        self.mark_currency(format, format_start, target, symbol_start)?;
-                    }
+                    index = self.rebuild_literal(format, index)?;
                     continue;
                 }
                 SymbolKind::Currency => {
@@ -1342,6 +1379,45 @@ impl FormatScanner {
             index += 1;
         }
         Ok(())
+    }
+
+    fn rebuild_literal(
+        &mut self,
+        format: &mut Text,
+        mut index: usize,
+    ) -> Result<usize, FormatError> {
+        let is_currency = self.info.format_type == FormatType::Currency;
+        // Start of the part of the literal, in the format and in the merged symbol,
+        // that has not been searched for the currency symbol yet.
+        let mut format_start = format.len();
+        let mut symbol_start = 0;
+        let target = index;
+        loop {
+            push_literal(format, self.text(index), self.info.format_type);
+            let unquoted = self
+                .symbols
+                .get_mut(index)
+                .is_some_and(|symbol| remove_quotes(&mut symbol.text));
+            if unquoted && is_currency {
+                self.mark_currency(format, format_start, target, symbol_start)?;
+                format_start = format.len();
+                symbol_start = self.text(target).len();
+                if target != index {
+                    symbol_start += self.text(index).len();
+                }
+            }
+            if target != index {
+                self.merge_into(target, index);
+            }
+            index += 1;
+            if index >= self.count() || self.kind(index) != SymbolKind::String {
+                break;
+            }
+        }
+        if is_currency && format_start < format.len() {
+            self.mark_currency(format, format_start, target, symbol_start)?;
+        }
+        Ok(index)
     }
 
     fn mark_currency(

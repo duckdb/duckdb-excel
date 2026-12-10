@@ -451,36 +451,71 @@ impl InputScan {
     }
 
     fn scan_mid_string(&mut self, index: usize) -> Result<bool, FormatError> {
-        use InputType::{Currency, Date, DateTime, Fraction, Scientific, Time, Undefined};
+        use InputType::{Currency, Undefined};
         let text = self.string(index).to_vec();
         let text = text.as_slice();
         let mut cursor = Cursor::new(text);
-        let number_count = self.numbers.len();
 
         cursor.skip_blanks();
-        if cursor.skip_decimal_separator() {
-            match self.decimal_position {
-                DecimalPosition::Start | DecimalPosition::End => return Ok(false),
-                DecimalPosition::Middle => {
-                    // The decimal separator doubles as a date separator.
-                    if !matches!(self.scanned_type, Undefined | Date | DateTime) {
-                        return Ok(false);
-                    }
-                    if self.scanned_type == Undefined {
-                        self.scanned_type = Date;
-                    }
-                    cursor.skip_blanks();
+        if !self.leading_decimal_separator(&mut cursor, DecimalPosition::Middle) {
+            return Ok(false);
+        }
+        if !self.mid_fraction_slash(&mut cursor, index) {
+            return Ok(false);
+        }
+        if self.skip_thousand_separator(&mut cursor, index) {
+            if !matches!(self.scanned_type, Undefined | Currency) {
+                return Ok(false);
+            }
+            self.thousand_count += 1;
+        }
+        cursor.skip_blanks();
+        let still_a_number = self.mid_date_separator(&mut cursor)
+            && self.mid_month(&mut cursor)
+            && self.mid_exponent(&mut cursor)
+            && self.mid_time_separator(&mut cursor, index);
+        if !still_a_number {
+            return Ok(false);
+        }
+        self.mid_date_suffix(&mut cursor, index)?;
+        Ok(cursor.at_end())
+    }
+
+    fn leading_decimal_separator(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        found: DecimalPosition,
+    ) -> bool {
+        use InputType::{Date, DateTime, Undefined};
+        if !cursor.skip_decimal_separator() {
+            return true;
+        }
+        match self.decimal_position {
+            DecimalPosition::Start | DecimalPosition::End => return false,
+            DecimalPosition::Middle => {
+                // The decimal separator doubles as a date separator.
+                if !matches!(self.scanned_type, Undefined | Date | DateTime) {
+                    return false;
                 }
-                DecimalPosition::None => {
-                    self.decimal_position = DecimalPosition::Middle;
-                    cursor.skip_blanks();
+                if self.scanned_type == Undefined {
+                    self.scanned_type = Date;
                 }
+                cursor.skip_blanks();
+            }
+            DecimalPosition::None => {
+                self.decimal_position = found;
+                cursor.skip_blanks();
             }
         }
+        true
+    }
 
+    fn mid_fraction_slash(&mut self, cursor: &mut Cursor<'_>, index: usize) -> bool {
+        use InputType::{Date, Fraction, Undefined};
+        let number_count = self.numbers.len();
         if cursor.skip_char(b'/') {
             if !matches!(self.scanned_type, Undefined | Date) {
-                return Ok(false);
+                return false;
             } else if self.scanned_type != Date && number_count == 3 && index > 2 {
                 cursor.skip_blanks();
                 self.scanned_type = Fraction;
@@ -488,24 +523,20 @@ impl InputScan {
                 cursor.position -= 1;
             }
         }
+        true
+    }
 
-        if self.skip_thousand_separator(&mut cursor, index) {
-            if !matches!(self.scanned_type, Undefined | Currency) {
-                return Ok(false);
-            }
-            self.thousand_count += 1;
-        }
-
-        cursor.skip_blanks();
+    fn mid_date_separator(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Date, Undefined};
         if cursor.skip_date_separator() {
             if !matches!(self.scanned_type, Undefined | Date) {
-                return Ok(false);
+                return false;
             }
             cursor.skip_blanks();
             self.scanned_type = Date;
             let month = cursor.skip_month();
             if self.month != 0 && month != 0 {
-                return Ok(false);
+                return false;
             }
             if month != 0 {
                 self.month = month;
@@ -516,11 +547,15 @@ impl InputScan {
                 cursor.skip_blanks();
             }
         }
+        true
+    }
 
+    fn mid_month(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Date, Undefined};
         let month = cursor.skip_month();
         if month != 0 {
             if self.month != 0 || !matches!(self.scanned_type, Undefined | Date) {
-                return Ok(false);
+                return false;
             }
             self.scanned_type = Date;
             self.month = month;
@@ -531,11 +566,16 @@ impl InputScan {
             cursor.skip_string(locale::LONG_DATE_MONTH_SEPARATOR);
             cursor.skip_blanks();
         }
+        true
+    }
 
+    fn mid_exponent(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Scientific, Undefined};
+        let number_count = self.numbers.len();
         // The input is upper case already.
         if cursor.skip_char(b'E') {
             if self.scanned_type != Undefined {
-                return Ok(false);
+                return false;
             }
             cursor.skip_blanks();
             self.scanned_type = Scientific;
@@ -547,11 +587,16 @@ impl InputScan {
             self.exponent_sign = cursor.skip_sign();
             cursor.skip_blanks();
         }
+        true
+    }
 
+    fn mid_time_separator(&mut self, cursor: &mut Cursor<'_>, index: usize) -> bool {
+        use InputType::{Date, DateTime, Time, Undefined};
+        let number_count = self.numbers.len();
         if cursor.skip_char(locale::TIME_SEPARATOR) {
             if self.decimal_position != DecimalPosition::None {
                 if !matches!(self.scanned_type, Date | DateTime) {
-                    return Ok(false);
+                    return false;
                 }
                 if self.scanned_type == Date {
                     self.decimal_position = DecimalPosition::None;
@@ -561,7 +606,7 @@ impl InputScan {
                 cursor.skip_blanks();
                 self.scanned_type = DateTime;
             } else if !matches!(self.scanned_type, Undefined | Time) {
-                return Ok(false);
+                return false;
             } else {
                 cursor.skip_blanks();
                 self.scanned_type = Time;
@@ -570,49 +615,73 @@ impl InputScan {
                 self.time_position = index + 1;
             }
         }
+        true
+    }
 
+    fn mid_date_suffix(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        index: usize,
+    ) -> Result<(), FormatError> {
+        use InputType::Date;
         if !cursor.at_end() && self.scanned_type == Date {
             if self.month_position == MonthPosition::Start {
                 if cursor.skip_string(locale::LONG_DATE_DAY_SEPARATOR) {
                     cursor.skip_blanks();
                 }
-            } else if index == 5 && cursor.position == 0 && text == b"T" && self.may_be_iso8601()? {
+            } else if index == 5
+                && cursor.position == 0
+                && cursor.text == b"T"
+                && self.may_be_iso8601()?
+            {
                 cursor.position += 1;
             }
         }
-
-        Ok(cursor.at_end())
+        Ok(())
     }
 
     fn scan_end_string(&mut self, index: usize) -> bool {
-        use InputType::{Currency, Date, DateTime, Percent, Time, Undefined};
+        use InputType::{Currency, Percent, Undefined};
         let text = self.string(index).to_vec();
         let text = text.as_slice();
         let mut cursor = Cursor::new(text);
-        let number_count = self.numbers.len();
 
         cursor.skip_blanks();
-        if cursor.skip_decimal_separator() {
-            match self.decimal_position {
-                DecimalPosition::Start | DecimalPosition::End => return false,
-                DecimalPosition::Middle => {
-                    if !matches!(self.scanned_type, Undefined | Date | DateTime) {
-                        return false;
-                    }
-                    if self.scanned_type == Undefined {
-                        self.scanned_type = Date;
-                    }
-                    cursor.skip_blanks();
-                }
-                DecimalPosition::None => {
-                    self.decimal_position = DecimalPosition::End;
-                    cursor.skip_blanks();
-                }
-            }
+        let still_a_number = self.leading_decimal_separator(&mut cursor, DecimalPosition::End)
+            && self.end_sign(&mut cursor)
+            && self.end_currency(&mut cursor);
+        if !still_a_number {
+            return false;
         }
+        if cursor.skip_char(b'%') {
+            if self.scanned_type != Undefined {
+                return false;
+            }
+            cursor.skip_blanks();
+            self.scanned_type = Percent;
+        }
+        let still_a_number = self.end_time_separator(&mut cursor)
+            && self.end_date_separator(&mut cursor)
+            && self.end_month(&mut cursor)
+            && self.end_am_pm(&mut cursor);
+        if !still_a_number {
+            return false;
+        }
+        if self.open_parenthesis && cursor.skip_char(b')') {
+            if self.scanned_type != Currency {
+                return false;
+            }
+            self.open_parenthesis = false;
+            cursor.skip_blanks();
+        }
+        self.end_day_name(&mut cursor);
+        cursor.at_end()
+    }
 
+    fn end_sign(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::Date;
         if self.sign == 0 && self.scanned_type != Date {
-            self.sign = self.sign_at(&mut cursor);
+            self.sign = self.sign_at(cursor);
             if self.open_parenthesis {
                 return false;
             }
@@ -623,7 +692,11 @@ impl InputScan {
             self.open_parenthesis = false;
             cursor.skip_blanks();
         }
+        true
+    }
 
+    fn end_currency(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Currency, Undefined};
         if cursor.skip_currency() {
             if self.scanned_type != Undefined {
                 return false;
@@ -631,7 +704,7 @@ impl InputScan {
             cursor.skip_blanks();
             self.scanned_type = Currency;
             if self.sign == 0 {
-                self.sign = self.sign_at(&mut cursor);
+                self.sign = self.sign_at(cursor);
                 cursor.skip_blanks();
                 if self.open_parenthesis {
                     return false;
@@ -642,15 +715,12 @@ impl InputScan {
                 cursor.skip_blanks();
             }
         }
+        true
+    }
 
-        if cursor.skip_char(b'%') {
-            if self.scanned_type != Undefined {
-                return false;
-            }
-            cursor.skip_blanks();
-            self.scanned_type = Percent;
-        }
-
+    fn end_time_separator(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Date, DateTime, Time, Undefined};
+        let number_count = self.numbers.len();
         if cursor.skip_char(locale::TIME_SEPARATOR) {
             if self.decimal_position != DecimalPosition::None {
                 return false;
@@ -668,7 +738,11 @@ impl InputScan {
                 self.time_position = self.strings.len();
             }
         }
+        true
+    }
 
+    fn end_date_separator(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Date, Undefined};
         if cursor.skip_date_separator() {
             if !matches!(self.scanned_type, Undefined | Date) {
                 return false;
@@ -688,7 +762,11 @@ impl InputScan {
                 cursor.skip_blanks();
             }
         }
+        true
+    }
 
+    fn end_month(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{Date, Undefined};
         let month = cursor.skip_month();
         if month != 0 {
             if self.month != 0 || !matches!(self.scanned_type, Undefined | Date) {
@@ -702,7 +780,12 @@ impl InputScan {
             }
             cursor.skip_blanks();
         }
+        true
+    }
 
+    fn end_am_pm(&mut self, cursor: &mut Cursor<'_>) -> bool {
+        use InputType::{DateTime, Time, Undefined};
+        let number_count = self.numbers.len();
         let before_am_pm = cursor.position;
         if cursor.skip_am_pm() {
             if !matches!(self.scanned_type, Undefined | Time | DateTime) {
@@ -721,15 +804,11 @@ impl InputScan {
                 }
             }
         }
+        true
+    }
 
-        if self.open_parenthesis && cursor.skip_char(b')') {
-            if self.scanned_type != Currency {
-                return false;
-            }
-            self.open_parenthesis = false;
-            cursor.skip_blanks();
-        }
-
+    fn end_day_name(&mut self, cursor: &mut Cursor<'_>) {
+        use InputType::{Date, DateTime};
         if !cursor.at_end() && matches!(self.scanned_type, Date | DateTime) {
             let before_day_name = cursor.position;
             if cursor.skip_string(locale::LONG_DATE_DAY_OF_WEEK_SEPARATOR) {
@@ -745,8 +824,6 @@ impl InputScan {
                 cursor.skip_blanks();
             }
         }
-
-        cursor.at_end()
     }
 
     fn skip_number(&mut self) -> bool {
@@ -760,7 +837,7 @@ impl InputScan {
     }
 
     fn recognise(&mut self, text: &[u8]) -> Result<bool, FormatError> {
-        use InputType::{Date, Fraction, Number, Scientific, Time, Undefined};
+        use InputType::{Fraction, Number, Scientific, Undefined};
         self.divide(text);
         let string_count = self.strings.len();
         let number_count = self.numbers.len();
@@ -807,29 +884,9 @@ impl InputScan {
                 self.skip_number();
             }
             _ => {
-                if !self.scan_mid_string(self.next_string)? {
+                if !self.scan_long_input(number_count)? {
                     return Ok(false);
                 }
-                self.next_string += 1;
-                // Group separators first, then the remaining parts of a long date, time or number.
-                let mut previous_thousand_count = usize::MAX;
-                while previous_thousand_count != self.thousand_count
-                    && self.next_number < number_count - 1
-                {
-                    previous_thousand_count = self.thousand_count;
-                    if !self.scan_inner_mid_string()? {
-                        return Ok(false);
-                    }
-                }
-                if matches!(self.scanned_type, Date | Time | Undefined) {
-                    let remaining = (number_count - 1).saturating_sub(self.next_number);
-                    for _ in 0..remaining {
-                        if !self.scan_inner_mid_string()? {
-                            return Ok(false);
-                        }
-                    }
-                }
-                self.skip_number();
             }
         }
         if self.next_string < string_count && !self.scan_end_string(self.next_string) {
@@ -844,6 +901,33 @@ impl InputScan {
         if self.scanned_type == Undefined {
             self.scanned_type = Number;
         }
+        Ok(true)
+    }
+
+    fn scan_long_input(&mut self, number_count: usize) -> Result<bool, FormatError> {
+        use InputType::{Date, Time, Undefined};
+        if !self.scan_mid_string(self.next_string)? {
+            return Ok(false);
+        }
+        self.next_string += 1;
+        // Group separators first, then the remaining parts of a long date, time or number.
+        let mut previous_thousand_count = usize::MAX;
+        while previous_thousand_count != self.thousand_count && self.next_number < number_count - 1
+        {
+            previous_thousand_count = self.thousand_count;
+            if !self.scan_inner_mid_string()? {
+                return Ok(false);
+            }
+        }
+        if matches!(self.scanned_type, Date | Time | Undefined) {
+            let remaining = (number_count - 1).saturating_sub(self.next_number);
+            for _ in 0..remaining {
+                if !self.scan_inner_mid_string()? {
+                    return Ok(false);
+                }
+            }
+        }
+        self.skip_number();
         Ok(true)
     }
 
@@ -902,37 +986,13 @@ impl InputScan {
     }
 
     fn number(&mut self) -> Result<Option<f64>, FormatError> {
-        use InputType::{Currency, Date, DateTime, Number, Percent, Scientific, Time};
+        use InputType::{Date, DateTime, Number, Scientific, Time};
         let number_count = self.numbers.len();
-        let has_month = self.month != 0;
-        let has_decimals = self.decimal_position != DecimalPosition::None;
         if self.open_parenthesis || (self.sign != 0 && matches!(self.scanned_type, Date | DateTime))
         {
             return Ok(None);
         }
-        let plausible = match self.scanned_type {
-            Percent | Currency | Number => {
-                number_count
-                    == match self.decimal_position {
-                        DecimalPosition::Start => 1,
-                        DecimalPosition::Middle => self.thousand_count + 2,
-                        _ => self.thousand_count + 1,
-                    }
-            }
-            Scientific => {
-                number_count
-                    == match self.decimal_position {
-                        DecimalPosition::Start => 2,
-                        DecimalPosition::Middle => self.thousand_count + 3,
-                        _ => self.thousand_count + 2,
-                    }
-            }
-            Date => number_count <= if has_month { 2 } else { 3 },
-            Time => number_count <= if has_decimals { 4 } else { 3 },
-            DateTime => number_count <= 5 + usize::from(!has_month) + usize::from(has_decimals),
-            _ => true,
-        };
-        if !plausible {
+        if !self.has_plausible_count() {
             return Ok(None);
         }
 
@@ -956,23 +1016,7 @@ impl InputScan {
         }
 
         let scientific = self.scanned_type == Scientific;
-        let mut digits: Text = Vec::new();
-        if self.decimal_position == DecimalPosition::Start {
-            digits.extend_from_slice(b"0.");
-        }
-        let mut index = 0;
-        while index <= self.thousand_count {
-            digits.extend_from_slice(self.number_string(index));
-            index += 1;
-        }
-        if self.decimal_position == DecimalPosition::Middle && index < number_count {
-            digits.push(b'.');
-            let stop = number_count - usize::from(scientific);
-            while index < stop {
-                digits.extend_from_slice(self.number_string(index));
-                index += 1;
-            }
-        }
+        let mut digits = self.number_text(scientific);
         let mut value = if scientific {
             digits.push(b'E');
             if self.exponent_sign == -1 {
@@ -990,6 +1034,57 @@ impl InputScan {
             value = -value;
         }
         Ok(value.is_finite().then_some(value))
+    }
+
+    fn has_plausible_count(&self) -> bool {
+        use InputType::{Currency, Date, DateTime, Number, Percent, Scientific, Time};
+        let number_count = self.numbers.len();
+        let has_month = self.month != 0;
+        let has_decimals = self.decimal_position != DecimalPosition::None;
+        match self.scanned_type {
+            Percent | Currency | Number => {
+                number_count
+                    == match self.decimal_position {
+                        DecimalPosition::Start => 1,
+                        DecimalPosition::Middle => self.thousand_count + 2,
+                        _ => self.thousand_count + 1,
+                    }
+            }
+            Scientific => {
+                number_count
+                    == match self.decimal_position {
+                        DecimalPosition::Start => 2,
+                        DecimalPosition::Middle => self.thousand_count + 3,
+                        _ => self.thousand_count + 2,
+                    }
+            }
+            Date => number_count <= if has_month { 2 } else { 3 },
+            Time => number_count <= if has_decimals { 4 } else { 3 },
+            DateTime => number_count <= 5 + usize::from(!has_month) + usize::from(has_decimals),
+            _ => true,
+        }
+    }
+
+    fn number_text(&self, scientific: bool) -> Text {
+        let number_count = self.numbers.len();
+        let mut digits: Text = Vec::new();
+        if self.decimal_position == DecimalPosition::Start {
+            digits.extend_from_slice(b"0.");
+        }
+        let mut index = 0;
+        while index <= self.thousand_count {
+            digits.extend_from_slice(self.number_string(index));
+            index += 1;
+        }
+        if self.decimal_position == DecimalPosition::Middle && index < number_count {
+            digits.push(b'.');
+            let stop = number_count - usize::from(scientific);
+            while index < stop {
+                digits.extend_from_slice(self.number_string(index));
+                index += 1;
+            }
+        }
+        digits
     }
 }
 
