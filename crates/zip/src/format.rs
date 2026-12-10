@@ -76,10 +76,19 @@ impl<'a> Fields<'a> {
     }
 }
 
-pub(crate) fn put_u16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
+/// Appends the fields of a record in the byte order of the format, little endian.
+pub(crate) trait PutLittleEndian {
+    fn put_u16(&mut self, value: u16);
+
+    fn put_u32(&mut self, value: u32);
 }
 
-pub(crate) fn put_u32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
+impl PutLittleEndian for Vec<u8> {
+    fn put_u16(&mut self, value: u16) {
+        self.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn put_u32(&mut self, value: u32) {
+        self.extend_from_slice(&value.to_le_bytes());
+    }
 }

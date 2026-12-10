@@ -9,8 +9,7 @@ use crate::ZipReader;
 use crate::format::{
     CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_SIGNATURE, END_LEN, END_SIGNATURE,
     FLAG_DATA_DESCRIPTOR, FLAG_UTF8, FLAGS_DEFLATE_OPTIONS, LOCAL_HEADER_LEN,
-    LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, ZIP64_MARKER_32, misuse, put_u16, put_u32,
-    unsupported,
+    LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, PutLittleEndian, ZIP64_MARKER_32, misuse, unsupported,
 };
 
 const OUTPUT_BUFFER_LEN: usize = 64 * 1024;
@@ -138,10 +137,10 @@ impl<W: Write> ZipWriter<W> {
             header.compressed_size =
                 classic(writer.output.offset - data_offset).ok_or_else(|| header.too_large())?;
             let mut descriptor = Vec::with_capacity(16);
-            put_u32(&mut descriptor, DATA_DESCRIPTOR_SIGNATURE);
-            put_u32(&mut descriptor, header.crc32);
-            put_u32(&mut descriptor, header.compressed_size);
-            put_u32(&mut descriptor, header.uncompressed_size);
+            descriptor.put_u32(DATA_DESCRIPTOR_SIGNATURE);
+            descriptor.put_u32(header.crc32);
+            descriptor.put_u32(header.compressed_size);
+            descriptor.put_u32(header.uncompressed_size);
             writer.output.emit(&descriptor)?;
             writer.end_entry(&header);
             Ok(())
@@ -195,14 +194,14 @@ impl<W: Write> ZipWriter<W> {
             classic(self.central_directory.len() as u64).ok_or_else(archive_too_large)?;
         self.output.emit(&self.central_directory)?;
         let mut end = Vec::with_capacity(END_LEN);
-        put_u32(&mut end, END_SIGNATURE);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, self.entry_count);
-        put_u16(&mut end, self.entry_count);
-        put_u32(&mut end, directory_len);
-        put_u32(&mut end, directory_offset);
-        put_u16(&mut end, 0);
+        end.put_u32(END_SIGNATURE);
+        end.put_u16(0);
+        end.put_u16(0);
+        end.put_u16(self.entry_count);
+        end.put_u16(self.entry_count);
+        end.put_u32(directory_len);
+        end.put_u32(directory_offset);
+        end.put_u16(0);
         self.output.emit(&end)?;
         self.output.drain()?;
         self.output.inner.flush()?;
@@ -360,36 +359,36 @@ impl Header {
 
     fn local(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(LOCAL_HEADER_LEN + self.name.len());
-        put_u32(&mut out, LOCAL_HEADER_SIGNATURE);
+        out.put_u32(LOCAL_HEADER_SIGNATURE);
         self.append_common(&mut out);
-        put_u16(&mut out, 0);
+        out.put_u16(0);
         out.extend_from_slice(&self.name);
         out
     }
 
     fn append_central(&self, out: &mut Vec<u8>) {
-        put_u32(out, CENTRAL_HEADER_SIGNATURE);
-        put_u16(out, self.version_made_by);
+        out.put_u32(CENTRAL_HEADER_SIGNATURE);
+        out.put_u16(self.version_made_by);
         self.append_common(out);
-        put_u16(out, 0);
-        put_u16(out, 0);
-        put_u16(out, 0);
-        put_u16(out, self.internal_attributes);
-        put_u32(out, self.external_attributes);
-        put_u32(out, self.offset);
+        out.put_u16(0);
+        out.put_u16(0);
+        out.put_u16(0);
+        out.put_u16(self.internal_attributes);
+        out.put_u32(self.external_attributes);
+        out.put_u32(self.offset);
         out.extend_from_slice(&self.name);
     }
 
     fn append_common(&self, out: &mut Vec<u8>) {
-        put_u16(out, self.version_needed);
-        put_u16(out, self.flags);
-        put_u16(out, self.method);
-        put_u16(out, self.dos_time);
-        put_u16(out, self.dos_date);
-        put_u32(out, self.crc32);
-        put_u32(out, self.compressed_size);
-        put_u32(out, self.uncompressed_size);
-        put_u16(out, self.name.len() as u16);
+        out.put_u16(self.version_needed);
+        out.put_u16(self.flags);
+        out.put_u16(self.method);
+        out.put_u16(self.dos_time);
+        out.put_u16(self.dos_date);
+        out.put_u32(self.crc32);
+        out.put_u32(self.compressed_size);
+        out.put_u32(self.uncompressed_size);
+        out.put_u16(self.name.len() as u16);
     }
 }
 

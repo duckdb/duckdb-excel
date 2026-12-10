@@ -81,6 +81,41 @@ struct End {
     directory_offset: u64,
 }
 
+impl End {
+    fn parse(record: &[u8], position: u64) -> Option<End> {
+        let mut fields = Fields::new(record);
+        let _signature = fields.u32()?;
+        Some(End {
+            position,
+            disk: fields.u16()?.into(),
+            directory_disk: fields.u16()?.into(),
+            entries_on_disk: fields.u16()?.into(),
+            entry_count: fields.u16()?.into(),
+            directory_len: fields.u32()?.into(),
+            directory_offset: fields.u32()?.into(),
+        })
+    }
+
+    fn parse_zip64(record: &[u8], position: u64) -> Option<End> {
+        let mut fields = Fields::new(record);
+        if fields.u32()? != ZIP64_END_SIGNATURE {
+            return None;
+        }
+        let _record_len = fields.u64()?;
+        let _version_made_by = fields.u16()?;
+        let _version_needed = fields.u16()?;
+        Some(End {
+            position,
+            disk: fields.u32()?,
+            directory_disk: fields.u32()?,
+            entries_on_disk: fields.u64()?,
+            entry_count: fields.u64()?,
+            directory_len: fields.u64()?,
+            directory_offset: fields.u64()?,
+        })
+    }
+}
+
 const WINDOW_LEN: usize = 64 * 1024;
 
 pub(crate) fn read_directory<R: Read + Seek>(inner: &mut R) -> io::Result<Directory> {
@@ -173,21 +208,7 @@ fn read_end<R: Read + Seek>(window: &mut Window<'_, R>) -> io::Result<End> {
         return Ok(end);
     }
     let record = tail.bytes.get(at..).unwrap_or_default();
-    parse_end(record, tail.start + at as u64).ok_or_else(missing)
-}
-
-fn parse_end(record: &[u8], position: u64) -> Option<End> {
-    let mut fields = Fields::new(record);
-    let _signature = fields.u32()?;
-    Some(End {
-        position,
-        disk: fields.u16()?.into(),
-        directory_disk: fields.u16()?.into(),
-        entries_on_disk: fields.u16()?.into(),
-        entry_count: fields.u16()?.into(),
-        directory_len: fields.u32()?.into(),
-        directory_offset: fields.u32()?.into(),
-    })
+    End::parse(record, tail.start + at as u64).ok_or_else(missing)
 }
 
 fn read_zip64_end<R: Read + Seek>(
@@ -211,31 +232,12 @@ fn read_zip64_end<R: Read + Seek>(
             "the ZIP64 end of central directory record lies outside the file",
         ));
     };
-    match parse_zip64_end(record, position) {
+    match End::parse_zip64(record, position) {
         Some(end) => Ok(Some(end)),
         None => Err(invalid(
             "the ZIP64 end of central directory record is corrupt",
         )),
     }
-}
-
-fn parse_zip64_end(record: &[u8], position: u64) -> Option<End> {
-    let mut fields = Fields::new(record);
-    if fields.u32()? != ZIP64_END_SIGNATURE {
-        return None;
-    }
-    let _record_len = fields.u64()?;
-    let _version_made_by = fields.u16()?;
-    let _version_needed = fields.u16()?;
-    Some(End {
-        position,
-        disk: fields.u32()?,
-        directory_disk: fields.u32()?,
-        entries_on_disk: fields.u64()?,
-        entry_count: fields.u64()?,
-        directory_len: fields.u64()?,
-        directory_offset: fields.u64()?,
-    })
 }
 
 fn locate_directory<R: Read + Seek>(
