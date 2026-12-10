@@ -104,21 +104,7 @@ impl<R: Read + Seek> ZipReader<R> {
         };
         let (len, crc32) = (entry.uncompressed_size, entry.crc32);
         self.locate(index)?;
-        let decoder = if deflated {
-            let inflater = match self.idle_inflater.take() {
-                Some(mut inflater) => {
-                    inflater.reset(false);
-                    inflater
-                }
-                None => Decompress::new(false),
-            };
-            Decoder::Deflated {
-                inflater,
-                ended: false,
-            }
-        } else {
-            Decoder::Stored
-        };
+        let decoder = self.decoder(deflated);
         self.open = Some(OpenEntry {
             index,
             len,
@@ -210,6 +196,23 @@ impl<R: Read + Seek> ZipReader<R> {
         let (header_offset, compressed_size) = (record.header_offset, entry.compressed_size);
         self.source.locate(header_offset, name_len, compressed_size)
     }
+
+    fn decoder(&mut self, deflated: bool) -> Decoder {
+        if !deflated {
+            return Decoder::Stored;
+        }
+        let inflater = match self.idle_inflater.take() {
+            Some(mut inflater) => {
+                inflater.reset(false);
+                inflater
+            }
+            None => Decompress::new(false),
+        };
+        Decoder::Deflated {
+            inflater,
+            ended: false,
+        }
+    }
 }
 
 /// Reads the uncompressed bytes of the open entry.
@@ -250,6 +253,22 @@ fn entry_name(entries: &[ZipEntry], index: usize) -> &str {
     entries.get(index).map_or("", |entry| entry.name.as_str())
 }
 
+fn outside_file() -> io::Error {
+    invalid("ZIP entry lies outside the file")
+}
+
+fn local_header_len(header: &[u8]) -> io::Result<usize> {
+    let mut header = Fields::new(header);
+    if header.u32() != Some(LOCAL_HEADER_SIGNATURE) {
+        return Err(invalid("ZIP entry does not start with a local file header"));
+    }
+    let lengths = header
+        .bytes(LOCAL_HEADER_LEN - 8)
+        .and_then(|_| Some((header.u16()?, header.u16()?)));
+    let (name_len, extra_len) = lengths.ok_or_else(outside_file)?;
+    Ok(LOCAL_HEADER_LEN + usize::from(name_len) + usize::from(extra_len))
+}
+
 impl<R: Read + Seek> Source<R> {
     fn locate(
         &mut self,
@@ -258,13 +277,12 @@ impl<R: Read + Seek> Source<R> {
         compressed_size: u64,
     ) -> io::Result<()> {
         (self.start, self.end, self.unread) = (0, 0, 0);
-        let outside = || invalid("ZIP entry lies outside the file");
         let header_len = LOCAL_HEADER_LEN as u64;
         let file_left = self
             .file_len
             .checked_sub(header_offset)
             .filter(|left| *left >= header_len)
-            .ok_or_else(outside)?;
+            .ok_or_else(outside_file)?;
         let wanted = (header_len + name_len as u64)
             .saturating_add(compressed_size)
             .min(file_left);
@@ -278,21 +296,15 @@ impl<R: Read + Seek> Source<R> {
             filled += read_some(&mut self.inner, space)?;
         }
 
-        let mut header = Fields::new(&self.buffer);
-        if header.u32() != Some(LOCAL_HEADER_SIGNATURE) {
-            return Err(invalid("ZIP entry does not start with a local file header"));
-        }
-        let lengths = header
-            .bytes(LOCAL_HEADER_LEN - 8)
-            .and_then(|_| Some((header.u16()?, header.u16()?)));
-        let (local_name_len, local_extra_len) = lengths.ok_or_else(outside)?;
-        let skip = LOCAL_HEADER_LEN + usize::from(local_name_len) + usize::from(local_extra_len);
-        let data_offset = header_offset.checked_add(skip as u64).ok_or_else(outside)?;
+        let skip = local_header_len(&self.buffer)?;
+        let data_offset = header_offset
+            .checked_add(skip as u64)
+            .ok_or_else(outside_file)?;
         if data_offset
             .checked_add(compressed_size)
             .is_none_or(|data_end| data_end > self.file_len)
         {
-            return Err(outside());
+            return Err(outside_file());
         }
 
         if let Some(buffered) = filled.checked_sub(skip) {

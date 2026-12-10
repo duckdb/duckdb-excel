@@ -316,38 +316,22 @@ fn parse_entry(record: &[u8], shift: u64) -> Option<(ZipEntry, Record)> {
     let dos_time = fields.u16()?;
     let dos_date = fields.u16()?;
     let crc32 = fields.u32()?;
-    let mut compressed_size = u64::from(fields.u32()?);
-    let mut uncompressed_size = u64::from(fields.u32()?);
+    let compressed_size = u64::from(fields.u32()?);
+    let uncompressed_size = u64::from(fields.u32()?);
     let name_len = usize::from(fields.u16()?);
     let extra_len = usize::from(fields.u16()?);
     let comment_len = usize::from(fields.u16()?);
     let _disk = fields.u16()?;
     let internal_attributes = fields.u16()?;
     let external_attributes = fields.u32()?;
-    let mut header_offset = u64::from(fields.u32()?);
+    let header_offset = u64::from(fields.u32()?);
     let name = fields.bytes(name_len)?;
     let extra = fields.bytes(extra_len)?;
     let _comment = fields.bytes(comment_len)?;
 
-    if let Some(mut zip64) = zip64_extra(extra).map(Fields::new) {
-        for value in [
-            &mut uncompressed_size,
-            &mut compressed_size,
-            &mut header_offset,
-        ] {
-            if *value == u64::from(ZIP64_MARKER_32) {
-                *value = zip64.u64()?;
-            }
-        }
-    }
-
-    let (name, raw_name) = match String::from_utf8(name.to_vec()) {
-        Ok(name) => (name, None),
-        Err(error) => {
-            let lossy = String::from_utf8_lossy(error.as_bytes()).into_owned();
-            (lossy, Some(error.into_bytes().into_boxed_slice()))
-        }
-    };
+    let [uncompressed_size, compressed_size, header_offset] =
+        widened(extra, [uncompressed_size, compressed_size, header_offset])?;
+    let (name, raw_name) = decode_name(name);
     let entry = ZipEntry {
         name,
         compressed_size,
@@ -367,6 +351,27 @@ fn parse_entry(record: &[u8], shift: u64) -> Option<(ZipEntry, Record)> {
         raw_name,
     };
     Some((entry, record))
+}
+
+fn widened(extra: &[u8], mut values: [u64; 3]) -> Option<[u64; 3]> {
+    if let Some(mut zip64) = zip64_extra(extra).map(Fields::new) {
+        for value in &mut values {
+            if *value == u64::from(ZIP64_MARKER_32) {
+                *value = zip64.u64()?;
+            }
+        }
+    }
+    Some(values)
+}
+
+fn decode_name(name: &[u8]) -> (String, Option<Box<[u8]>>) {
+    match String::from_utf8(name.to_vec()) {
+        Ok(name) => (name, None),
+        Err(error) => {
+            let lossy = String::from_utf8_lossy(error.as_bytes()).into_owned();
+            (lossy, Some(error.into_bytes().into_boxed_slice()))
+        }
+    }
 }
 
 fn zip64_extra(extra: &[u8]) -> Option<&[u8]> {
