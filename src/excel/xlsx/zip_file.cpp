@@ -135,23 +135,33 @@ int32_t mz_stream_duckdb_read(void *stream, void *buf, int32_t size) {
 		self.position += to_read;
 		return UnsafeNumericCast<int32_t>(to_read);
 	}
+	// Track position locally so we can wait to advance the stream's position
+	// until the entire read has succeeded.
+	auto position = self.position;
 	idx_t done = 0;
 	while (done < to_read) {
-		if (self.position < self.block_start || self.position >= self.block_start + self.block_size) {
-			// Refill the block at the current position.
+		if (position < self.block_start || position >= self.block_start + self.block_size) {
 			if (!self.block) {
 				self.block = make_unsafe_uniq_array_uninitialized<data_t>(MZ_DUCKDB_READ_BLOCK);
 			}
-			self.block_start = self.position;
-			self.block_size = MinValue<idx_t>(MZ_DUCKDB_READ_BLOCK, self.file_size - self.position);
-			self.handle->Read(self.block.get(), self.block_size, self.block_start);
+			// Refill the block at the current position, or with the whole file if it fits because minizip
+			// starts at the end of the archive and seeks backward.
+			const auto refill_start = self.file_size <= MZ_DUCKDB_READ_BLOCK ? 0 : position;
+			const auto refill_size = MinValue<idx_t>(MZ_DUCKDB_READ_BLOCK, self.file_size - refill_start);
+			// Keep the block marked empty until the read succeeds, so a failed read is retried
+			// instead of being answered from a block that was never filled.
+			self.block_size = 0;
+			self.handle->Read(self.block.get(), refill_size, refill_start);
+			self.block_start = refill_start;
+			self.block_size = refill_size;
 		}
-		auto offset = self.position - self.block_start;
+		auto offset = position - self.block_start;
 		auto chunk = MinValue<idx_t>(to_read - done, self.block_size - offset);
 		memcpy(out + done, self.block.get() + offset, chunk);
 		done += chunk;
-		self.position += chunk;
+		position += chunk;
 	}
+	self.position = position;
 	return UnsafeNumericCast<int32_t>(done);
 }
 
