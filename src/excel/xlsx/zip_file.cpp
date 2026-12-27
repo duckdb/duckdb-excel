@@ -75,6 +75,11 @@ int32_t mz_stream_duckdb_open(void *stream, const char *path, int32_t mode) {
 	if (mode & MZ_OPEN_MODE_EXISTING) {
 		flags |= FileFlags::FILE_FLAGS_READ;
 	}
+	if (!flags.OpenForWriting() && !flags.OpenForAppending()) {
+		// minizip reads headers a few bytes at a time, and on a remote file each read is a request.
+		// Read remote files through DuckDB's external file cache, which fetches whole blocks.
+		flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+	}
 	try {
 		auto file = self.fs->OpenFile(path, flags);
 		if (!file) {

@@ -1,0 +1,24 @@
+# name: test/sql/excel/xlsx/read_xlsx_remote_requests.test
+# description: read_xlsx reads remote files through the external file cache, not one request per minizip read
+# group: [xlsx]
+
+require excel
+
+require httpfs
+
+statement ok
+LOAD httpfs;
+
+statement ok
+CALL enable_logging('HTTP');
+
+query I
+SELECT count(*) FROM read_xlsx('https://raw.githubusercontent.com/duckdb/duckdb-excel/main/test/data/xlsx/2x3000.xlsx');
+----
+2999
+
+# 2,536 requests without the cache, 2 with it (one HEAD, one GET)
+query I
+SELECT count(*) < 10 FROM duckdb_logs_parsed('HTTP');
+----
+true
