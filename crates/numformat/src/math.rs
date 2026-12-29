@@ -37,7 +37,7 @@ pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
     black_box(base).powf(exponent)
 }
 
-pub(crate) fn pow10(exponent: i32) -> f64 {
+fn pow10(exponent: i32) -> f64 {
     let table = if exponent < 0 {
         &NEGATIVE_POWERS_OF_TEN
     } else {
@@ -50,38 +50,50 @@ pub(crate) fn pow10(exponent: i32) -> f64 {
     }
 }
 
-pub(crate) fn to_i32(value: f64) -> i32 {
-    if value > -2147483649.0 && value < 2147483648.0 {
-        value as i32
-    } else {
-        i32::MIN
+/// Truncation towards zero with the results x86-64 gives for NaN and out-of-range values (see the module doc).
+pub(crate) trait X86Truncate {
+    fn x86_i32(self) -> i32;
+
+    fn x86_i64(self) -> i64;
+
+    fn x86_u64(self) -> u64;
+}
+
+impl X86Truncate for f64 {
+    fn x86_i32(self) -> i32 {
+        if self > -2147483649.0 && self < 2147483648.0 {
+            self as i32
+        } else {
+            i32::MIN
+        }
+    }
+
+    fn x86_i64(self) -> i64 {
+        if (-9223372036854775808.0..9223372036854775808.0).contains(&self) {
+            self as i64
+        } else {
+            i64::MIN
+        }
+    }
+
+    fn x86_u64(self) -> u64 {
+        if self >= 9223372036854775808.0 {
+            ((self - 9223372036854775808.0).x86_i64() as u64) ^ (1 << 63)
+        } else {
+            self.x86_i64() as u64
+        }
     }
 }
 
-pub(crate) fn to_i64(value: f64) -> i64 {
-    if (-9223372036854775808.0..9223372036854775808.0).contains(&value) {
-        value as i64
-    } else {
-        i64::MIN
-    }
-}
-
-pub(crate) fn to_u64(value: f64) -> u64 {
-    if value >= 9223372036854775808.0 {
-        (to_i64(value - 9223372036854775808.0) as u64) ^ (1 << 63)
-    } else {
-        to_i64(value) as u64
-    }
-}
-
-pub(crate) fn decimal_exponent(value: f64) -> i32 {
-    to_i32(value.log10().floor())
+fn decimal_exponent(value: f64) -> i32 {
+    value.log10().floor().x86_i32()
 }
 
 pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
     if value == 0.0 {
         return value;
     }
+
     let mut value = value;
     let mut factor = 0.0;
     if decimals != 0 {
@@ -91,6 +103,7 @@ pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
         factor = pow10(decimals);
         value *= factor;
     }
+
     let exponent = if value > 0.0 {
         decimal_exponent(value)
     } else {
@@ -110,8 +123,9 @@ pub(crate) fn round_half_up_corrected(value: f64, decimals: i32) -> f64 {
 
 pub(crate) fn integer_digits(value: f64) -> i64 {
     if !(1e-7..=1e7).contains(&value) {
-        return to_i64(value.log10().floor()).wrapping_add(1);
+        return value.log10().floor().x86_i64().wrapping_add(1);
     }
+
     let mut value = value;
     let mut digits = 1;
     while value < 1.0 {
@@ -125,6 +139,10 @@ pub(crate) fn integer_digits(value: f64) -> i64 {
     digits
 }
 
+const ZERO: i32 = b'0' as i32;
+const NINE: i32 = b'9' as i32;
+const POINT: i32 = b'.' as i32;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Notation {
     Exponential,
@@ -137,16 +155,13 @@ pub(crate) fn double_to_string(
     decimals: i32,
     erase_trailing_zeros: bool,
 ) -> Vec<u8> {
-    const ZERO: i32 = b'0' as i32;
-    const NINE: i32 = b'9' as i32;
-    const POINT: i32 = b'.' as i32;
-
     if value.is_nan() {
         return b"NaN".to_vec();
     }
     if value.is_infinite() {
         return b"INF".to_vec();
     }
+
     let fixed = notation == Notation::Fixed;
     let mut value = value;
     let mut exponent = 0;
@@ -180,6 +195,7 @@ pub(crate) fn double_to_string(
                 buffer.push(POINT);
                 has_point = true;
             }
+
             let leading_zeros = if digits <= 0 { decimals } else { -exponent - 1 };
             buffer.extend(std::iter::repeat_n(ZERO, leading_zeros.max(0) as usize));
             point_position = 0;
@@ -195,9 +211,9 @@ pub(crate) fn double_to_string(
         loop {
             if index < 15 {
                 let digit = if digits - 1 == 0 && index > 0 && index < 14 {
-                    to_i32((value + CORRECTION[15 - index]).floor())
+                    (value + CORRECTION[15 - index]).floor().x86_i32()
                 } else {
-                    to_i32(value + 1e-15)
+                    (value + 1e-15).x86_i32()
                 };
                 if digit >= 10 {
                     if buffer.is_empty() {
@@ -209,24 +225,8 @@ pub(crate) fn double_to_string(
                         }
                         buffer.push(ZERO);
                     } else {
-                        for position in (0..buffer.len()).rev() {
-                            let unit = buffer[position];
-                            if unit == POINT {
-                                continue;
-                            }
-                            if unit != NINE {
-                                buffer[position] = unit.wrapping_add(1);
-                                break;
-                            }
-                            buffer[position] = ZERO;
-                            if position == 0 {
-                                if fixed {
-                                    buffer.insert(0, ZERO + 1);
-                                } else {
-                                    buffer[0] = ZERO + 1;
-                                    exponent += 1;
-                                }
-                            }
+                        if carry(&mut buffer, fixed) {
+                            exponent += 1;
                         }
                         buffer.push(ZERO);
                     }
@@ -268,22 +268,11 @@ pub(crate) fn double_to_string(
             buffer.pop();
         }
     }
-
     if !fixed {
         if buffer.is_empty() {
             buffer.push(ZERO + 1);
         }
-        buffer.push(i32::from(b'E'));
-        if exponent < 0 {
-            exponent = -exponent;
-            buffer.push(i32::from(b'-'));
-        } else {
-            buffer.push(i32::from(b'+'));
-        }
-        buffer.push(ZERO + exponent / 100);
-        exponent %= 100;
-        buffer.push(ZERO + exponent / 10);
-        buffer.push(ZERO + exponent % 10);
+        push_exponent(&mut buffer, exponent);
     }
     // A "digit" of a negative value that comes out as NUL ends the result.
     buffer
@@ -291,6 +280,43 @@ pub(crate) fn double_to_string(
         .take_while(|&&unit| unit != 0)
         .map(|&unit| unit as u8)
         .collect()
+}
+
+fn carry(buffer: &mut Vec<i32>, fixed: bool) -> bool {
+    for position in (0..buffer.len()).rev() {
+        let unit = buffer[position];
+        if unit == POINT {
+            continue;
+        }
+        if unit != NINE {
+            buffer[position] = unit.wrapping_add(1);
+            return false;
+        }
+        buffer[position] = ZERO;
+        if position == 0 {
+            if fixed {
+                buffer.insert(0, ZERO + 1);
+            } else {
+                buffer[0] = ZERO + 1;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn push_exponent(buffer: &mut Vec<i32>, mut exponent: i32) {
+    buffer.push(i32::from(b'E'));
+    if exponent < 0 {
+        exponent = -exponent;
+        buffer.push(i32::from(b'-'));
+    } else {
+        buffer.push(i32::from(b'+'));
+    }
+    buffer.push(ZERO + exponent / 100);
+    exponent %= 100;
+    buffer.push(ZERO + exponent / 10);
+    buffer.push(ZERO + exponent % 10);
 }
 
 #[cfg(test)]
@@ -321,14 +347,14 @@ mod tests {
 
     #[test]
     fn integer_conversions_of_unrepresentable_values() {
-        assert_eq!(to_i32(f64::NAN), i32::MIN);
-        assert_eq!(to_i32(-2147483648.9), i32::MIN);
-        assert_eq!(to_i32(2147483648.0), i32::MIN);
-        assert_eq!(to_i64(f64::INFINITY), i64::MIN);
-        assert_eq!(to_u64(f64::NAN), 1 << 63);
-        assert_eq!(to_u64(-2.5), u64::MAX - 1);
-        assert_eq!(to_u64(1.8446744073709552e19), 0);
-        assert_eq!(to_u64(9223372036854775808.0), 1 << 63);
+        assert_eq!(f64::NAN.x86_i32(), i32::MIN);
+        assert_eq!((-2147483648.9f64).x86_i32(), i32::MIN);
+        assert_eq!(2147483648.0f64.x86_i32(), i32::MIN);
+        assert_eq!(f64::INFINITY.x86_i64(), i64::MIN);
+        assert_eq!(f64::NAN.x86_u64(), 1 << 63);
+        assert_eq!((-2.5f64).x86_u64(), u64::MAX - 1);
+        assert_eq!(1.8446744073709552e19f64.x86_u64(), 0);
+        assert_eq!(9223372036854775808.0f64.x86_u64(), 1 << 63);
     }
 
     #[test]

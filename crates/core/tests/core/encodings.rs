@@ -3,17 +3,12 @@
 
 use crate::support::{
     Workbook, connect, describe, execute, inline, latin1, number, query, query_error, row, shared,
-    styled, utf16,
+    styled, utf16, without_declaration,
 };
 
 /// `content` with `declaration` in place of the XML declaration it has, if any.
 fn declared(content: &[u8], declaration: &str) -> String {
-    let text = std::str::from_utf8(content).expect("a part in UTF-8");
-    let body = match text.strip_prefix("<?xml") {
-        Some(rest) => rest.split_once("?>").expect("the end of the declaration").1,
-        None => text,
-    };
-    format!("{declaration}{body}")
+    format!("{declaration}{}", without_declaration(content))
 }
 
 fn book(sheet_name: &str, texts: [&str; 4]) -> Workbook {
@@ -148,6 +143,7 @@ fn every_part_has_its_own_encoding() {
         "xl/sharedStrings.xml",
         "xl/worksheets/sheet2.xml",
     ];
+
     for (index, part) in parts.iter().enumerate() {
         let encoded = book.write_with("mixed.xlsx", |name, content| {
             if name != *part {
@@ -348,6 +344,7 @@ fn a_part_must_be_in_the_encoding_it_declares_and_other_encodings_are_not_read()
         }
     }
     let connection = connect();
+
     for encoding in ["UTF-8", "utf-8", "US-ASCII"] {
         let file = Workbook::new()
             .sheet("S", "")

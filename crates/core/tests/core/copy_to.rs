@@ -1,28 +1,9 @@
 //! `COPY ... TO 'file.xlsx' (FORMAT xlsx)` into a new workbook.
 
 use crate::support::{
-    TempDir, connect, describe, execute, execute_error, query, sheet_rows, workbook_part,
-    workbook_parts,
+    TempDir, connect, copy, copy_error, describe, execute, execute_error, query, sheet_rows,
+    workbook_part, workbook_parts,
 };
-
-fn copy(connection: &duckdb_neo::connection::Connection, rows: &str, path: &str, options: &str) {
-    execute(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    );
-}
-
-fn copy_error(
-    connection: &duckdb_neo::connection::Connection,
-    rows: &str,
-    path: &str,
-    options: &str,
-) -> String {
-    execute_error(
-        connection,
-        &format!("COPY ({rows}) TO '{path}' (FORMAT xlsx{options})"),
-    )
-}
 
 #[test]
 fn a_workbook_without_options_has_one_sheet_without_a_header() {
@@ -126,6 +107,7 @@ fn the_sheet_option() {
     let connection = connect();
     let directory = TempDir::new("sheet");
     let path = directory.path("out.xlsx");
+
     for (name, in_workbook) in [
         ("Data", "Data"),
         ("A&B <1> \"q\"", "A&amp;B &lt;1&gt; &quot;q&quot;"),
@@ -165,6 +147,7 @@ fn options_of_the_wrong_kind_are_binder_errors() {
     let sheet = "Binder Error: Sheet name option must be a single string value";
     let limit = "Binder Error: Sheet row limit option must be a single integer value";
     let mode = "Binder Error: MODE option must be a string ('create', 'append', or 'replace')";
+
     for (options, message) in [
         (", HEADER 'maybe'", header),
         (", HEADER (true, false)", header),
@@ -209,6 +192,7 @@ fn of_several_wrong_options_the_first_of_a_fixed_order_is_reported() {
     let header = "Binder Error: Header option must be a single boolean value";
     let sheet = "Binder Error: Sheet name option must be a single string value";
     let limit = "Binder Error: Sheet row limit option must be a single integer value";
+
     for (options, message) in [
         (", SHEET 5, MODE 'bogus'", sheet),
         (", MODE 'bogus', SHEET 5", sheet),
@@ -284,6 +268,7 @@ fn options_are_found_whatever_their_case_and_others_are_ignored() {
 #[test]
 fn adding_to_a_remote_workbook_is_not_implemented() {
     let connection = connect();
+
     for (path, mode) in [
         ("s3://example-bucket/remote.xlsx", "append"),
         ("https://example.com/remote.xlsx", "replace"),
@@ -314,6 +299,7 @@ fn the_sheet_row_limit() {
     let short = |limit: i64| {
         format!("Invalid Input Error: XLSX: Sheet row limit of '{limit}' rows exceeded!")
     };
+
     for (rows, options, limit) in [
         (5000, ", sheet_row_limit 2049", 2049),
         (2050, ", sheet_row_limit 2049", 2049),
@@ -1175,6 +1161,7 @@ fn wide_sheets_name_their_columns_with_letters() {
         ", HEADER true",
     );
     let cells = sheet_rows(&path, "sheet1.xml");
+
     for cell in [
         r#"<c r="Z2"><v>25</v></c><c r="AA2"><v>26</v></c>"#,
         r#"<c r="ZZ3"><v>702</v></c><c r="AAA3"><v>703</v></c>"#,
@@ -1298,6 +1285,7 @@ fn a_workbook_written_over_a_larger_one_has_nothing_of_it() {
         "",
     );
     let large = std::fs::metadata(&path).unwrap().len();
+
     for options in ["", ", USE_TMP_FILE false", ", USE_TMP_FILE true"] {
         copy(&connection, "SELECT 1 AS a", &path, options);
         let small = std::fs::metadata(&path).unwrap().len();

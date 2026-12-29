@@ -3,10 +3,13 @@
 use duckdb_neo::{Result, connection::FunctionRegistrar};
 
 pub mod duckdb_compat;
-pub mod error;
+mod error;
 pub mod file;
-pub mod text;
+mod text;
 pub mod xlsx;
+
+#[cfg(test)]
+mod test_support;
 
 /// Registers everything the extension provides through `link`, an `Extension` or a `Connection`.
 pub fn register<C: FunctionRegistrar>(link: &C) -> Result<()> {

@@ -24,8 +24,7 @@ expected results.
 Formats are valid UTF-8 once decoded. Results need not be: a format can cut a multi-byte character apart, and
 `NumberFormat::format_bytes` returns such results unchanged.
 
-`expected` is the single escape `\E` where the formatter gives up (`FormatError`; `format_number` then returns
-an empty string).
+`expected` is the single escape `\E` where the formatter gives up (`FormatError`).
 
 `value` is a decimal number as Rust parses it (`1234.5`, `1e-7`, `-0`, `inf`, `nan`), or `0x` followed by the
 16 hex digits of the IEEE 754 bit pattern for values a decimal cannot express, such as NaNs with a sign or payload.

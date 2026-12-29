@@ -119,6 +119,7 @@ fn archive_is_complete_or_an_error_was_reported() {
             "write {failing_write} failed"
         );
     }
+
     let untouched = run(Appended::failing(complete.writes.len())).unwrap();
     assert_eq!(untouched.bytes, complete.bytes);
 }

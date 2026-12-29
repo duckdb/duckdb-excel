@@ -171,13 +171,17 @@ impl RawEntry {
         }
     }
 
-    pub fn local_header(&self) -> Vec<u8> {
-        let flags = self.flags
+    fn stated_flags(&self) -> u16 {
+        self.flags
             | if self.descriptor {
                 FLAG_DATA_DESCRIPTOR
             } else {
                 0
-            };
+            }
+    }
+
+    pub fn local_header(&self) -> Vec<u8> {
+        let flags = self.stated_flags();
         let (crc32, compressed_size, uncompressed_size) = if self.descriptor {
             (0, 0, 0)
         } else {
@@ -204,6 +208,16 @@ impl RawEntry {
         out
     }
 
+    /// The local header, the data and, when the entry has one, the data descriptor.
+    pub fn local_record(&self) -> Vec<u8> {
+        let mut out = self.local_header();
+        out.extend_from_slice(&self.data);
+        if self.descriptor {
+            out.extend_from_slice(&self.data_descriptor());
+        }
+        out
+    }
+
     pub fn data_descriptor(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"PK\x07\x08");
@@ -214,12 +228,7 @@ impl RawEntry {
     }
 
     pub fn central_header(&self, header_offset: u64) -> Vec<u8> {
-        let flags = self.flags
-            | if self.descriptor {
-                FLAG_DATA_DESCRIPTOR
-            } else {
-                0
-            };
+        let flags = self.stated_flags();
         let mut extra = Vec::new();
         let mut zip64 = Vec::new();
         let (mut compressed_size, mut uncompressed_size) =
@@ -242,6 +251,7 @@ impl RawEntry {
             extra.extend_from_slice(&(zip64.len() as u16).to_le_bytes());
             extra.extend_from_slice(&zip64);
         }
+
         let mut out = Vec::new();
         out.extend_from_slice(b"PK\x01\x02");
         out.extend_from_slice(&self.version_made_by.to_le_bytes());
@@ -286,6 +296,7 @@ pub fn end_records(count: u64, len: u64, offset: u64, zip64: bool, comment: &[u8
         out.extend_from_slice(&zip64_end_offset.to_le_bytes());
         out.extend_from_slice(&1u32.to_le_bytes());
     }
+
     let (count, len, offset) = if zip64 {
         (u16::MAX, u32::MAX, u32::MAX)
     } else {
@@ -320,17 +331,19 @@ impl RawArchive {
         }
     }
 
-    pub fn build(&self) -> Vec<u8> {
+    /// The local records of the entries, and the central directory that points at them.
+    pub fn body_and_directory(&self) -> (Vec<u8>, Vec<u8>) {
         let mut body = Vec::new();
         let mut directory = Vec::new();
         for entry in &self.entries {
             directory.extend_from_slice(&entry.central_header(body.len() as u64));
-            body.extend_from_slice(&entry.local_header());
-            body.extend_from_slice(&entry.data);
-            if entry.descriptor {
-                body.extend_from_slice(&entry.data_descriptor());
-            }
+            body.extend_from_slice(&entry.local_record());
         }
+        (body, directory)
+    }
+
+    pub fn build(&self) -> Vec<u8> {
+        let (body, directory) = self.body_and_directory();
         let (count, len, offset) = (
             self.entries.len() as u64,
             directory.len() as u64,
@@ -464,6 +477,7 @@ impl<R: Read + Seek> Read for Watched<R> {
                 "the connection dropped",
             ));
         }
+
         let offset = self.inner.stream_position()?;
         let limit = self.limit.unwrap_or(buffer.len()).min(buffer.len());
         let count = self.inner.read(&mut buffer[..limit])?;

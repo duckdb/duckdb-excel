@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use duckdb_neo::Result;
+use duckdb_neo::{Error, Result};
 
 use crate::{
     error::invalid_input,
@@ -21,12 +21,38 @@ pub enum NumberKind {
     Timestamp,
 }
 
+impl NumberKind {
+    fn of_custom_format(format_code: &str) -> NumberKind {
+        let has_date_part = ["DD", "dd", "YY", "yy"]
+            .iter()
+            .any(|part| format_code.contains(part));
+        let has_time_part = format_code.contains(['h', 'H']);
+        match (has_date_part, has_time_part) {
+            (true, true) => NumberKind::Timestamp,
+            (true, false) => NumberKind::Date,
+            (false, true) => NumberKind::Time,
+            (false, false) => NumberKind::Double,
+        }
+    }
+
+    fn of_builtin_format(id: i64) -> NumberKind {
+        match id {
+            14..=17 => NumberKind::Date,
+            18..=21 => NumberKind::Time,
+            22 => NumberKind::Timestamp,
+            _ => NumberKind::Double,
+        }
+    }
+}
+
 /// The number formats below this id are built into Excel; the others are defined by the workbook.
 const FIRST_CUSTOM_FORMAT: i64 = 164;
 const GENERAL_FORMAT: i64 = 0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+/// Where a parser of `xl/styles.xml` is in the document.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum StyleSheetState {
+    #[default]
     Start,
     StyleSheet,
     NumFmts,
@@ -35,98 +61,79 @@ enum State {
     Xf,
 }
 
+impl StyleSheetState {
+    /// Enters `styleSheet`, and `numFmts` or `cellXfs` in it; the parsers enter the elements inside those.
+    pub fn start(&mut self, name: &str) {
+        *self = match *self {
+            StyleSheetState::Start if name == "styleSheet" => StyleSheetState::StyleSheet,
+            StyleSheetState::StyleSheet if name == "numFmts" => StyleSheetState::NumFmts,
+            StyleSheetState::StyleSheet if name == "cellXfs" => StyleSheetState::CellXfs,
+            state => state,
+        };
+    }
+
+    /// Leaves the element `name`; the end of `styleSheet` ends the document.
+    pub fn end(&mut self, name: &str) -> Flow {
+        *self = match *self {
+            StyleSheetState::NumFmt if name == "numFmt" => StyleSheetState::NumFmts,
+            StyleSheetState::Xf if name == "xf" => StyleSheetState::CellXfs,
+            StyleSheetState::NumFmts if name == "numFmts" => StyleSheetState::StyleSheet,
+            StyleSheetState::CellXfs if name == "cellXfs" => StyleSheetState::StyleSheet,
+            StyleSheetState::StyleSheet if name == "styleSheet" => return Flow::Stop,
+            state => state,
+        };
+        Flow::Continue
+    }
+}
+
+/// The error of a `numFmt` element without an id.
+pub fn invalid_number_format() -> Error {
+    invalid_input("Invalid numFmt entry in styles.xml")
+}
+
 /// Collects the number kind of every cell style, in the order cells refer to them with their `s` attribute.
 /// A style without a number format has the general one, and a style whose custom number format the workbook
 /// does not define is left out.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct StylesParser {
-    state: State,
+    state: StyleSheetState,
     number_formats: HashMap<i64, NumberKind>,
     pub cell_styles: Vec<NumberKind>,
-}
-
-impl StylesParser {
-    pub fn new() -> StylesParser {
-        StylesParser {
-            state: State::Start,
-            number_formats: HashMap::new(),
-            cell_styles: Vec::new(),
-        }
-    }
-}
-
-impl Default for StylesParser {
-    fn default() -> Self {
-        StylesParser::new()
-    }
-}
-
-fn custom_format_kind(format_code: &str) -> NumberKind {
-    let has_date_part = ["DD", "dd", "YY", "yy"]
-        .iter()
-        .any(|part| format_code.contains(part));
-    let has_time_part = format_code.contains(['h', 'H']);
-    match (has_date_part, has_time_part) {
-        (true, true) => NumberKind::Timestamp,
-        (true, false) => NumberKind::Date,
-        (false, true) => NumberKind::Time,
-        (false, false) => NumberKind::Double,
-    }
-}
-
-fn builtin_format_kind(id: i64) -> NumberKind {
-    match id {
-        14..=17 => NumberKind::Date,
-        18..=21 => NumberKind::Time,
-        22 => NumberKind::Timestamp,
-        _ => NumberKind::Double,
-    }
 }
 
 impl XmlHandler for StylesParser {
     fn start_element(&mut self, name: &str, attributes: &Attributes<'_>) -> Result<Flow> {
         match self.state {
-            State::Start if name == "styleSheet" => self.state = State::StyleSheet,
-            State::StyleSheet if name == "numFmts" => self.state = State::NumFmts,
-            State::StyleSheet if name == "cellXfs" => self.state = State::CellXfs,
-            State::NumFmts => {
-                self.state = State::NumFmt;
+            StyleSheetState::NumFmts => {
+                self.state = StyleSheetState::NumFmt;
                 let [id, format_code] = attributes.get(["numFmtId", "formatCode"])?;
                 let Some(id) = id else {
-                    return Err(invalid_input("Invalid numFmt entry in styles.xml"));
+                    return Err(invalid_number_format());
                 };
                 let id = parse_integer(&id);
                 if let Some(format_code) = format_code.filter(|_| id >= FIRST_CUSTOM_FORMAT) {
                     self.number_formats
                         .entry(id)
-                        .or_insert_with(|| custom_format_kind(&format_code));
+                        .or_insert_with(|| NumberKind::of_custom_format(&format_code));
                 }
             }
-            State::CellXfs => {
-                self.state = State::Xf;
+            StyleSheetState::CellXfs => {
+                self.state = StyleSheetState::Xf;
                 let [id] = attributes.get(["numFmtId"])?;
                 let id = id.map_or(GENERAL_FORMAT, |id| parse_integer(&id));
                 if id < FIRST_CUSTOM_FORMAT {
-                    self.cell_styles.push(builtin_format_kind(id));
+                    self.cell_styles.push(NumberKind::of_builtin_format(id));
                 } else if let Some(kind) = self.number_formats.get(&id) {
                     self.cell_styles.push(*kind);
                 }
             }
-            _ => {}
+            _ => self.state.start(name),
         }
         Ok(Flow::Continue)
     }
 
     fn end_element(&mut self, name: &str) -> Result<Flow> {
-        match self.state {
-            State::NumFmt if name == "numFmt" => self.state = State::NumFmts,
-            State::Xf if name == "xf" => self.state = State::CellXfs,
-            State::NumFmts if name == "numFmts" => self.state = State::StyleSheet,
-            State::CellXfs if name == "cellXfs" => self.state = State::StyleSheet,
-            State::StyleSheet if name == "styleSheet" => return Ok(Flow::Stop),
-            _ => {}
-        }
-        Ok(Flow::Continue)
+        Ok(self.state.end(name))
     }
 }
 
@@ -137,7 +144,7 @@ mod tests {
     use duckdb_neo::error::DuckDBError;
 
     fn parse(xml: &str) -> Result<Vec<NumberKind>> {
-        let mut parser = StylesParser::new();
+        let mut parser = StylesParser::default();
         XmlReader::new(xml.as_bytes(), None).parse_all(&mut parser)?;
         Ok(parser.cell_styles)
     }

@@ -44,6 +44,7 @@ impl Encoding {
             [_, 0, ..] => return Some((Encoding::Utf16Le, 0)),
             _ => {}
         }
+
         let (body, skipped) = match start.strip_prefix(UTF8_BOM) {
             Some(body) => (body, UTF8_BOM.len()),
             None if UTF8_BOM.starts_with(start) => return more(),
@@ -59,10 +60,11 @@ impl Encoding {
         };
         // `<?xml-stylesheet` and the like are no declaration.
         match declaration.first() {
-            Some(byte) if is_whitespace(*byte) => {}
+            Some(byte) if is_xml_whitespace(*byte) => {}
             Some(_) => return Some((Encoding::Utf8, 0)),
             None => return more(),
         }
+
         let Some(end) = declaration.windows(2).position(|pair| pair == b"?>") else {
             return more();
         };
@@ -101,8 +103,19 @@ impl Encoding {
     }
 }
 
-fn is_whitespace(byte: u8) -> bool {
+/// Whether `byte` is one of the four whitespace characters of XML.
+pub fn is_xml_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// Reads from `source` into `target` as [`Read::read`] does, again as long as the read is interrupted.
+pub fn read_some<R: Read>(source: &mut R, target: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match source.read(target) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return Ok(result?.min(target.len())),
+        }
+    }
 }
 
 fn declared_encoding(mut declaration: &[u8]) -> Option<&[u8]> {
@@ -110,7 +123,7 @@ fn declared_encoding(mut declaration: &[u8]) -> Option<&[u8]> {
         declaration = declaration.trim_ascii_start();
         let name_len = declaration
             .iter()
-            .position(|byte| *byte == b'=' || is_whitespace(*byte))?;
+            .position(|byte| *byte == b'=' || is_xml_whitespace(*byte))?;
         let (name, rest) = declaration.split_at_checked(name_len)?;
         let rest = rest
             .trim_ascii_start()
@@ -220,12 +233,7 @@ impl Transcoder {
             self.end -= self.start;
             self.start = 0;
             let room = self.raw.get_mut(self.end..).unwrap_or_default();
-            let count = loop {
-                match source.read(room) {
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    result => break result?.min(room.len()),
-                }
-            };
+            let count = read_some(source, room)?;
             self.is_at_end = count == 0;
             self.end += count;
             self.raw_bytes_read += count as u64;
@@ -239,6 +247,7 @@ impl Transcoder {
             if room.len() < MAX_CHARACTER_LEN {
                 return Ok(written);
             }
+
             let raw = self.raw.get(self.start..self.end).unwrap_or_default();
             let Some((character, len)) = self.scheme.next_character(raw)? else {
                 return Ok(written);
@@ -270,6 +279,7 @@ impl Scheme {
         if let Some(character) = char::from_u32(u32::from(unit)) {
             return Ok(Some((character, 2)));
         }
+
         let Some(low) = raw
             .get(2..)
             .and_then(|rest| utf16_unit(rest, is_big_endian))
@@ -287,6 +297,7 @@ impl Scheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::utf16;
 
     /// Hands out its bytes `step` at a time.
     struct Trickle<'a> {
@@ -332,21 +343,12 @@ mod tests {
         }
     }
 
-    fn utf16(text: &str, encoding: Encoding) -> Vec<u8> {
-        text.encode_utf16()
-            .flat_map(|unit| match encoding {
-                Encoding::Utf16Be => unit.to_be_bytes(),
-                _ => unit.to_le_bytes(),
-            })
-            .collect()
-    }
-
     const TEXT: &str = "<r a=\"ß\">żółw \u{1F600}\u{10FFFF} 漢字 \u{FFFD}\u{D7FF}\u{E000} end</r>";
 
     #[test]
     fn utf16_becomes_utf8_however_it_is_cut_up() {
         for encoding in [Encoding::Utf16Le, Encoding::Utf16Be] {
-            let bytes = utf16(TEXT, encoding);
+            let bytes = utf16(TEXT, encoding == Encoding::Utf16Be);
             for step in [1, 2, 3, 5, 7, 4096] {
                 for target_len in [4, 5, 7, 64, 4096] {
                     let text = transcode(encoding, &bytes, step, target_len).unwrap();
@@ -372,7 +374,7 @@ mod tests {
     fn long_documents_are_read_in_pieces() {
         let text = "aé漢\u{1F600}".repeat(40_000);
         for encoding in [Encoding::Utf16Le, Encoding::Utf16Be] {
-            let bytes = utf16(&text, encoding);
+            let bytes = utf16(&text, encoding == Encoding::Utf16Be);
             assert_eq!(
                 transcode(encoding, &bytes, 10_000, 32 * 1024).unwrap(),
                 text

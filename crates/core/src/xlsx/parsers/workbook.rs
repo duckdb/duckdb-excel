@@ -1,6 +1,6 @@
 //! `xl/workbook.xml`: the sheets of a workbook and the day it counts serial numbers from.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use duckdb_neo::Result;
 
@@ -23,12 +23,13 @@ const RELATIONSHIP_NAMESPACES: [&str; 2] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetEntry {
     pub name: String,
-    pub relation_id: String,
-    pub sheet_id: String,
+    pub(crate) relation_id: String,
+    pub(crate) sheet_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
+    #[default]
     Start,
     Workbook,
     Sheets,
@@ -45,7 +46,7 @@ struct Declaration {
 
 /// Collects the sheets of a workbook in the order the workbook shows them. A sheet needs a name and a
 /// relationship id, which is the `id` attribute in the relationships namespace or else the one written `r:id`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct WorkbookParser {
     state: State,
     is_for_append: bool,
@@ -53,28 +54,16 @@ pub struct WorkbookParser {
     declarations: Vec<Declaration>,
     relationship_prefixes: HashMap<String, bool>,
     pub sheets: Vec<SheetEntry>,
-    pub date_system: DateSystem,
+    pub(crate) date_system: DateSystem,
 }
 
 impl WorkbookParser {
-    pub fn new() -> WorkbookParser {
-        WorkbookParser {
-            state: State::Start,
-            is_for_append: false,
-            depth: 0,
-            declarations: Vec::new(),
-            relationship_prefixes: HashMap::new(),
-            sheets: Vec::new(),
-            date_system: DateSystem::Since1900,
-        }
-    }
-
     /// A parser for a workbook that gets a sheet added: the relationship id of a sheet must be written
     /// `r:id`, as the one of the new sheet is, and neither it nor the name may be empty.
-    pub fn for_append() -> WorkbookParser {
+    pub(crate) fn for_append() -> WorkbookParser {
         WorkbookParser {
             is_for_append: true,
-            ..WorkbookParser::new()
+            ..WorkbookParser::default()
         }
     }
 
@@ -103,6 +92,33 @@ impl WorkbookParser {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    fn sheet_entry(&self, attributes: &[(&str, Cow<'_, str>)]) -> Result<SheetEntry> {
+        let value_of = |wanted: &str| {
+            let found = attributes
+                .iter()
+                .find(|(attribute, _)| *attribute == wanted);
+            found.map(|(_, value)| value.as_ref())
+        };
+        let namespaced = attributes
+            .iter()
+            .find(|(attribute, _)| self.is_relationship_id(attribute))
+            .map(|(_, value)| value.as_ref())
+            .filter(|_| !self.is_for_append);
+        let relation_id = namespaced.or_else(|| value_of("r:id"));
+        let invalid = || invalid_input("Invalid sheet entry in workbook.xml");
+        let (Some(name), Some(relation_id)) = (value_of("name"), relation_id) else {
+            return Err(invalid());
+        };
+        if self.is_for_append && (name.is_empty() || relation_id.is_empty()) {
+            return Err(invalid());
+        }
+        Ok(SheetEntry {
+            name: name.to_owned(),
+            relation_id: relation_id.to_owned(),
+            sheet_id: value_of("sheetId").unwrap_or_default().to_owned(),
+        })
+    }
+
     fn is_relationship_id(&self, attribute: &str) -> bool {
         attribute
             .strip_suffix(":id")
@@ -111,16 +127,11 @@ impl WorkbookParser {
     }
 }
 
-impl Default for WorkbookParser {
-    fn default() -> Self {
-        WorkbookParser::new()
-    }
-}
-
 impl XmlHandler for WorkbookParser {
     fn start_element(&mut self, name: &str, attributes: &Attributes<'_>) -> Result<Flow> {
         self.depth += 1;
         let attributes = attributes.all()?;
+
         for (attribute, value) in &attributes {
             if let Some(prefix) = attribute.strip_prefix("xmlns:") {
                 self.declare(prefix, value);
@@ -139,30 +150,8 @@ impl XmlHandler for WorkbookParser {
             }
             State::Sheets if name == "sheet" => {
                 self.state = State::Sheet;
-                let value_of = |wanted: &str| {
-                    let found = attributes
-                        .iter()
-                        .find(|(attribute, _)| *attribute == wanted);
-                    found.map(|(_, value)| value.as_ref())
-                };
-                let namespaced = attributes
-                    .iter()
-                    .find(|(attribute, _)| self.is_relationship_id(attribute))
-                    .map(|(_, value)| value.as_ref())
-                    .filter(|_| !self.is_for_append);
-                let relation_id = namespaced.or_else(|| value_of("r:id"));
-                let invalid = || invalid_input("Invalid sheet entry in workbook.xml");
-                let (Some(name), Some(relation_id)) = (value_of("name"), relation_id) else {
-                    return Err(invalid());
-                };
-                if self.is_for_append && (name.is_empty() || relation_id.is_empty()) {
-                    return Err(invalid());
-                }
-                self.sheets.push(SheetEntry {
-                    name: name.to_owned(),
-                    relation_id: relation_id.to_owned(),
-                    sheet_id: value_of("sheetId").unwrap_or_default().to_owned(),
-                });
+                let entry = self.sheet_entry(&attributes)?;
+                self.sheets.push(entry);
             }
             _ => {}
         }
@@ -197,7 +186,7 @@ mod tests {
     }
 
     fn parse(xml: &str) -> Result<Vec<(String, String)>> {
-        parse_with(WorkbookParser::new(), xml)
+        parse_with(WorkbookParser::default(), xml)
     }
 
     fn pairs(sheets: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -344,7 +333,7 @@ mod tests {
     }
 
     fn date_system(workbook: &str) -> DateSystem {
-        let mut parser = WorkbookParser::new();
+        let mut parser = WorkbookParser::default();
         XmlReader::new(workbook.as_bytes(), None)
             .parse_all(&mut parser)
             .unwrap();

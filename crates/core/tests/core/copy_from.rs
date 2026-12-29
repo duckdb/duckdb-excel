@@ -110,6 +110,10 @@ fn rows_are_cast_to_the_types_of_the_table() {
 
 #[test]
 fn serial_numbers_are_read_as_read_xlsx_reads_them() {
+    fn number_cell(column: &str, row: u32, serial: &str) -> String {
+        number(&format!("{column}{row}"), serial)
+    }
+
     let connection = connect();
     let serial_rows = |serials: &[&str]| -> String {
         let header = row(
@@ -131,9 +135,6 @@ fn serial_numbers_are_read_as_read_xlsx_reads_them() {
             .collect();
         format!("{header}{rows}")
     };
-    fn number_cell(column: &str, row: u32, serial: &str) -> String {
-        number(&format!("{column}{row}"), serial)
-    }
     execute(
         &connection,
         "CREATE TABLE moments(d DATE, t TIME, ts TIMESTAMP)",

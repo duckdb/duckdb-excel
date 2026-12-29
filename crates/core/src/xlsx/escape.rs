@@ -9,15 +9,36 @@ pub fn escape_xml(text: &str) -> String {
     for character in text.chars() {
         match character {
             '\0' => {}
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            _ => escaped.push(character),
+            _ => match u8::try_from(character).ok().and_then(entity) {
+                Some(entity) => escaped.push_str(entity),
+                None => escaped.push(character),
+            },
         }
     }
     escaped
+}
+
+const fn entity(byte: u8) -> Option<&'static str> {
+    match byte {
+        b'&' => Some("&amp;"),
+        b'<' => Some("&lt;"),
+        b'>' => Some("&gt;"),
+        b'"' => Some("&quot;"),
+        b'\'' => Some("&apos;"),
+        _ => None,
+    }
+}
+
+/// The text the predefined entity `&name;` stands for.
+pub fn entity_text(name: &str) -> Option<&'static str> {
+    match name {
+        "lt" => Some("<"),
+        "gt" => Some(">"),
+        "amp" => Some("&"),
+        "apos" => Some("'"),
+        "quot" => Some("\""),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +53,7 @@ enum ByteClass {
 
 const fn class_of(byte: u8) -> ByteClass {
     match byte {
-        b'&' | b'<' | b'>' | b'"' | b'\'' => ByteClass::Reserved,
+        _ if entity(byte).is_some() => ByteClass::Reserved,
         b'\t' | b'\n' | b'\r' => ByteClass::Plain,
         0..b' ' => ByteClass::Control,
         b'_' => ByteClass::Underscore,
@@ -98,24 +119,8 @@ pub fn escape_text_into(text: &[u8], escaped: &mut Vec<u8>) {
         let (plain, special) = rest.split_at(index);
         escaped.extend_from_slice(plain);
         let taken = match special {
-            [b'&', ..] => {
-                escaped.extend_from_slice(b"&amp;");
-                1
-            }
-            [b'<', ..] => {
-                escaped.extend_from_slice(b"&lt;");
-                1
-            }
-            [b'>', ..] => {
-                escaped.extend_from_slice(b"&gt;");
-                1
-            }
-            [b'"', ..] => {
-                escaped.extend_from_slice(b"&quot;");
-                1
-            }
-            [b'\'', ..] => {
-                escaped.extend_from_slice(b"&apos;");
+            [reserved, ..] if byte_class(*reserved) == ByteClass::Reserved => {
+                escaped.extend_from_slice(entity(*reserved).unwrap_or_default().as_bytes());
                 1
             }
             [0xEF, 0xBF, last @ (0xBE | 0xBF), ..] => {
@@ -149,20 +154,12 @@ pub fn unescape_xml_entities(text: &str) -> String {
         let (before, entity_start) = rest.split_at(start);
         unescaped.push_str(before);
         let replacement = entity_start.find(';').and_then(|end| {
-            let (entity, after) = entity_start.split_at(end + 1);
-            let character = match entity {
-                "&lt;" => '<',
-                "&gt;" => '>',
-                "&amp;" => '&',
-                "&quot;" => '"',
-                "&apos;" => '\'',
-                _ => return None,
-            };
-            Some((character, after))
+            let text = entity_text(entity_start.get(1..end)?)?;
+            Some((text, entity_start.get(end + 1..)?))
         });
         match replacement {
-            Some((character, after)) => {
-                unescaped.push(character);
+            Some((text, after)) => {
+                unescaped.push_str(text);
                 rest = after;
             }
             None => {
@@ -189,6 +186,7 @@ fn escaped_character(text: &[u8]) -> Option<(Option<char>, usize)> {
     if !(0xD800..0xDC00).contains(&unit) {
         return Some((char::from_u32(unit), ESCAPE_LEN));
     }
+
     let low = text
         .get(ESCAPE_LEN..)
         .and_then(escaped_unit)
@@ -240,6 +238,7 @@ fn decode_escapes_after_underscore(text: &mut String, start: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sequence;
 
     fn decoded(text: &str) -> String {
         let mut text = text.to_owned();
@@ -401,16 +400,6 @@ mod tests {
             ("x0041_", "x0041_"),
         ] {
             assert_eq!(escaped(text), written, "{text:?}");
-        }
-    }
-
-    /// Numbers that look random and are the same in every run.
-    fn sequence(mut state: u64) -> impl FnMut() -> u64 {
-        move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
         }
     }
 

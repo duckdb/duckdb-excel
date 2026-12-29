@@ -7,9 +7,9 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 
 use crate::ZipReader;
 use crate::format::{
-    CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_SIGNATURE, END_SIGNATURE, FLAG_DATA_DESCRIPTOR,
-    FLAG_UTF8, FLAGS_DEFLATE_OPTIONS, FLAGS_ENCRYPTED, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED,
-    ZIP64_MARKER_32, misuse, put_u16, put_u32, unsupported,
+    CENTRAL_HEADER_SIGNATURE, DATA_DESCRIPTOR_SIGNATURE, END_LEN, END_SIGNATURE,
+    FLAG_DATA_DESCRIPTOR, FLAG_UTF8, FLAGS_DEFLATE_OPTIONS, LOCAL_HEADER_LEN,
+    LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, PutLittleEndian, ZIP64_MARKER_32, misuse, unsupported,
 };
 
 const OUTPUT_BUFFER_LEN: usize = 64 * 1024;
@@ -34,19 +34,20 @@ pub struct ZipWriter<W: Write> {
     output: Output<W>,
     central_directory: Vec<u8>,
     entry_count: u16,
-    deflater: Compress,
     pending: Vec<u8>,
     crc: crc32fast::Hasher,
     open: Option<OpenFile>,
     broken: bool,
 }
 
-/// The archive bytes on their way out, gathered into large writes.
+/// The archive bytes on their way out, gathered into large writes, and the compressor that
+/// produces the entry data among them.
 #[derive(Debug)]
 struct Output<W> {
     inner: W,
     buffer: Vec<u8>,
     offset: u64,
+    deflater: Compress,
 }
 
 #[derive(Debug)]
@@ -79,10 +80,10 @@ impl<W: Write> ZipWriter<W> {
                 inner,
                 buffer: Vec::with_capacity(OUTPUT_BUFFER_LEN),
                 offset: 0,
+                deflater: Compress::new(Compression::new(COMPRESSION_LEVEL), false),
             },
             central_directory: Vec::new(),
             entry_count: 0,
-            deflater: Compress::new(Compression::new(COMPRESSION_LEVEL), false),
             pending: Vec::with_capacity(INPUT_BUFFER_LEN),
             crc: crc32fast::Hasher::new(),
             open: None,
@@ -111,7 +112,7 @@ impl<W: Write> ZipWriter<W> {
         };
         self.commit(|writer| {
             writer.output.emit(&header.local())?;
-            writer.deflater.reset();
+            writer.output.deflater.reset();
             let data_offset = writer.output.offset;
             writer.open = Some(OpenFile {
                 header,
@@ -132,15 +133,15 @@ impl<W: Write> ZipWriter<W> {
         };
         self.commit(|writer| {
             writer.compress_pending()?;
-            writer.output.deflate(&mut writer.deflater, &[], true)?;
+            writer.output.deflate(&[], true)?;
             header.crc32 = std::mem::take(&mut writer.crc).finalize();
             header.compressed_size =
                 classic(writer.output.offset - data_offset).ok_or_else(|| header.too_large())?;
             let mut descriptor = Vec::with_capacity(16);
-            put_u32(&mut descriptor, DATA_DESCRIPTOR_SIGNATURE);
-            put_u32(&mut descriptor, header.crc32);
-            put_u32(&mut descriptor, header.compressed_size);
-            put_u32(&mut descriptor, header.uncompressed_size);
+            descriptor.put_u32(DATA_DESCRIPTOR_SIGNATURE);
+            descriptor.put_u32(header.crc32);
+            descriptor.put_u32(header.compressed_size);
+            descriptor.put_u32(header.uncompressed_size);
             writer.output.emit(&descriptor)?;
             writer.end_entry(&header);
             Ok(())
@@ -155,12 +156,7 @@ impl<W: Write> ZipWriter<W> {
     ) -> io::Result<()> {
         self.ensure_intact()?;
         let (entry, record) = source.stored_entry(index)?;
-        if record.flags & FLAGS_ENCRYPTED != 0 {
-            return Err(unsupported(format!(
-                "ZIP entry '{}' is encrypted",
-                entry.name
-            )));
-        }
+        record.refuse_encrypted(&entry.name)?;
         let name = record.raw_name.as_deref().unwrap_or(entry.name.as_bytes());
         let offset = self.next_entry_offset(name)?;
         let too_large = || entry_too_large(&entry.name);
@@ -194,19 +190,20 @@ impl<W: Write> ZipWriter<W> {
         if self.open.is_some() {
             return Err(misuse("cannot finish a ZIP archive while an entry is open"));
         }
+
         let directory_offset = classic(self.output.offset).ok_or_else(archive_too_large)?;
         let directory_len =
             classic(self.central_directory.len() as u64).ok_or_else(archive_too_large)?;
         self.output.emit(&self.central_directory)?;
-        let mut end = Vec::with_capacity(22);
-        put_u32(&mut end, END_SIGNATURE);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, 0);
-        put_u16(&mut end, self.entry_count);
-        put_u16(&mut end, self.entry_count);
-        put_u32(&mut end, directory_len);
-        put_u32(&mut end, directory_offset);
-        put_u16(&mut end, 0);
+        let mut end = Vec::with_capacity(END_LEN);
+        end.put_u32(END_SIGNATURE);
+        end.put_u16(0);
+        end.put_u16(0);
+        end.put_u16(self.entry_count);
+        end.put_u16(self.entry_count);
+        end.put_u32(directory_len);
+        end.put_u32(directory_offset);
+        end.put_u16(0);
         self.output.emit(&end)?;
         self.output.drain()?;
         self.output.inner.flush()?;
@@ -251,21 +248,14 @@ impl<W: Write> ZipWriter<W> {
 
     fn compress_pending(&mut self) -> io::Result<()> {
         self.crc.update(&self.pending);
-        let result = self
-            .output
-            .deflate(&mut self.deflater, &self.pending, false);
+        let result = self.output.deflate(&self.pending, false);
         self.pending.clear();
         result
     }
 }
 
 impl<W: Write> Output<W> {
-    fn deflate(
-        &mut self,
-        deflater: &mut Compress,
-        mut input: &[u8],
-        finish: bool,
-    ) -> io::Result<()> {
+    fn deflate(&mut self, mut input: &[u8], finish: bool) -> io::Result<()> {
         let flush = if finish {
             FlushCompress::Finish
         } else {
@@ -275,6 +265,8 @@ impl<W: Write> Output<W> {
             if self.buffer.len() == self.buffer.capacity() {
                 self.drain()?;
             }
+
+            let deflater = &mut self.deflater;
             let (consumed_before, produced_before) = (deflater.total_in(), deflater.total_out());
             let status = deflater
                 .compress_vec(input, &mut self.buffer, flush)
@@ -302,6 +294,7 @@ impl<W: Write> Output<W> {
             if self.buffer.is_empty() && bytes.len() >= space {
                 return self.inner.write_all(bytes);
             }
+
             let (fitting, rest) = bytes.split_at(space.min(bytes.len()));
             self.buffer.extend_from_slice(fitting);
             if rest.is_empty() {
@@ -340,7 +333,7 @@ impl<W: Write> Write for ZipWriter<W> {
                 writer.pending.extend_from_slice(buffer);
             } else {
                 writer.crc.update(buffer);
-                writer.output.deflate(&mut writer.deflater, buffer, false)?;
+                writer.output.deflate(buffer, false)?;
             }
             Ok(buffer.len())
         })
@@ -363,37 +356,37 @@ impl Header {
     }
 
     fn local(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(30 + self.name.len());
-        put_u32(&mut out, LOCAL_HEADER_SIGNATURE);
+        let mut out = Vec::with_capacity(LOCAL_HEADER_LEN + self.name.len());
+        out.put_u32(LOCAL_HEADER_SIGNATURE);
         self.append_common(&mut out);
-        put_u16(&mut out, 0);
+        out.put_u16(0);
         out.extend_from_slice(&self.name);
         out
     }
 
     fn append_central(&self, out: &mut Vec<u8>) {
-        put_u32(out, CENTRAL_HEADER_SIGNATURE);
-        put_u16(out, self.version_made_by);
+        out.put_u32(CENTRAL_HEADER_SIGNATURE);
+        out.put_u16(self.version_made_by);
         self.append_common(out);
-        put_u16(out, 0);
-        put_u16(out, 0);
-        put_u16(out, 0);
-        put_u16(out, self.internal_attributes);
-        put_u32(out, self.external_attributes);
-        put_u32(out, self.offset);
+        out.put_u16(0);
+        out.put_u16(0);
+        out.put_u16(0);
+        out.put_u16(self.internal_attributes);
+        out.put_u32(self.external_attributes);
+        out.put_u32(self.offset);
         out.extend_from_slice(&self.name);
     }
 
     fn append_common(&self, out: &mut Vec<u8>) {
-        put_u16(out, self.version_needed);
-        put_u16(out, self.flags);
-        put_u16(out, self.method);
-        put_u16(out, self.dos_time);
-        put_u16(out, self.dos_date);
-        put_u32(out, self.crc32);
-        put_u32(out, self.compressed_size);
-        put_u32(out, self.uncompressed_size);
-        put_u16(out, self.name.len() as u16);
+        out.put_u16(self.version_needed);
+        out.put_u16(self.flags);
+        out.put_u16(self.method);
+        out.put_u16(self.dos_time);
+        out.put_u16(self.dos_date);
+        out.put_u32(self.crc32);
+        out.put_u32(self.compressed_size);
+        out.put_u32(self.uncompressed_size);
+        out.put_u16(self.name.len() as u16);
     }
 }
 

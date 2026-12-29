@@ -1,6 +1,6 @@
 //! The options of `read_xlsx` and `COPY ... FROM ... (FORMAT xlsx)`.
 
-use duckdb_neo::Result;
+use duckdb_neo::{Error, Result, logical_type::LogicalTypeID, value::Value};
 
 use crate::{
     error::binder,
@@ -30,6 +30,48 @@ pub struct NamedOptions {
     pub stop_at_empty: Option<bool>,
     pub empty_as_varchar: Option<bool>,
     pub normalize_names: Option<bool>,
+}
+
+/// Where a named option goes in [`NamedOptions`] once it has the type of its option.
+pub enum Setter {
+    Boolean(fn(&mut NamedOptions) -> &mut Option<bool>),
+    Varchar(fn(&mut NamedOptions) -> &mut Option<String>),
+}
+
+/// The named parameters of `read_xlsx` in the order they are declared, which is the order `bind` gets them in.
+/// `COPY ... FROM` takes the same options but for `normalize_names`.
+pub const NAMED_PARAMETERS: [(&str, Setter); 8] = [
+    ("header", Setter::Boolean(|options| &mut options.header)),
+    (
+        "all_varchar",
+        Setter::Boolean(|options| &mut options.all_varchar),
+    ),
+    (
+        "ignore_errors",
+        Setter::Boolean(|options| &mut options.ignore_errors),
+    ),
+    ("range", Setter::Varchar(|options| &mut options.range)),
+    ("sheet", Setter::Varchar(|options| &mut options.sheet)),
+    (
+        "stop_at_empty",
+        Setter::Boolean(|options| &mut options.stop_at_empty),
+    ),
+    (
+        "empty_as_varchar",
+        Setter::Boolean(|options| &mut options.empty_as_varchar),
+    ),
+    (
+        "normalize_names",
+        Setter::Boolean(|options| &mut options.normalize_names),
+    ),
+];
+
+/// The text of `value` when it is a single VARCHAR that is not NULL, and the error of `not_varchar` otherwise.
+pub fn varchar_value(value: &Value, not_varchar: impl Fn() -> Error) -> Result<String> {
+    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
+        return Err(not_varchar());
+    }
+    value.get()?.ok_or_else(not_varchar)
 }
 
 /// The options a sheet is read with, defaults filled in.

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 /// The keywords the targeted DuckDB lists as `reserved` or `type_function`, sorted; an identifier that is one of them
 /// has to be quoted.
-const RESERVED_KEYWORDS: [&str; 112] = [
+pub const RESERVED_KEYWORDS: [&str; 112] = [
     "all",
     "analyse",
     "analyze",
@@ -120,19 +120,14 @@ const RESERVED_KEYWORDS: [&str; 112] = [
     "with",
 ];
 
-/// The reserved and type-function keywords of the targeted DuckDB, sorted.
-pub fn reserved_keywords() -> &'static [&'static str] {
-    &RESERVED_KEYWORDS
-}
-
 /// Whether `name`, in any letter case, is a keyword that cannot be used as a column name without quotes.
-pub fn is_reserved_keyword(name: &str) -> bool {
+pub(crate) fn is_reserved_keyword(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     RESERVED_KEYWORDS.binary_search(&name.as_str()).is_ok()
 }
 
 /// Gives every name that repeats an earlier one, in any letter case, a suffix `_1`, `_2`, ... that makes it unique.
-pub fn deduplicate_columns(names: &mut [String]) {
+pub(crate) fn deduplicate_columns(names: &mut [String]) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for name in names {
         let key = name.to_ascii_lowercase();
@@ -160,6 +155,7 @@ fn similarity_score(left: &[u8], right: &[u8]) -> usize {
     if right.is_empty() {
         return left.len();
     }
+
     let mut previous: Vec<usize> = (0..=left.len()).collect();
     let mut current = vec![0; left.len() + 1];
     for (row, right_byte) in right.iter().enumerate() {
@@ -188,10 +184,7 @@ fn case_insensitive_less(left: &str, right: &str) -> bool {
     upper(left) < upper(right)
 }
 
-/// The suggestions DuckDB appends to "not found" errors: `\n<prefix>: "a", "b"` with up to five of `candidates`
-/// that resemble `target`, or nothing when there are no candidates.
-pub fn candidates_error_message(candidates: &[String], target: &str, prefix: &str) -> String {
-    const MAX_SUGGESTIONS: usize = 5;
+fn rated_candidates<'a>(candidates: &'a [String], target: &str) -> (Vec<(&'a str, f64)>, f64) {
     // Distances count 3 for a replaced character and 1 for an inserted or deleted one.
     const THRESHOLD: usize = 5;
 
@@ -226,7 +219,19 @@ pub fn candidates_error_message(candidates: &[String], target: &str, prefix: &st
             }
         })
     });
-    let threshold = rating(THRESHOLD);
+    (rated, rating(THRESHOLD))
+}
+
+/// The suggestions DuckDB appends to "not found" errors: `\n<prefix>: "a", "b"` with up to five of `candidates`
+/// that resemble `target`, or nothing when there are no candidates.
+pub(crate) fn candidates_error_message(
+    candidates: &[String],
+    target: &str,
+    prefix: &str,
+) -> String {
+    const MAX_SUGGESTIONS: usize = 5;
+
+    let (rated, threshold) = rated_candidates(candidates, target);
     let suggestions: Vec<String> = rated
         .iter()
         .enumerate()
@@ -253,7 +258,7 @@ mod tests {
 
     #[test]
     fn keywords_are_sorted_and_found() {
-        assert!(reserved_keywords().is_sorted());
+        assert!(RESERVED_KEYWORDS.is_sorted());
         assert!(is_reserved_keyword("select") && is_reserved_keyword("SELECT"));
         assert!(is_reserved_keyword("pivot_wider") && is_reserved_keyword("with"));
         assert!(

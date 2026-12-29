@@ -1,6 +1,7 @@
 //! Writes the rows of a `COPY ... TO` into a workbook.
 
 use std::{
+    str::FromStr,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -10,22 +11,25 @@ use std::{
 };
 
 use duckdb_neo::{
-    DuckDBType, Result, column_data_collection::ColumnDataCollection, connection::Context,
-    copy_function::CopyToBindInfo, file::FileSystem, logical_type::LogicalTypeID, value::Value,
+    DuckDBType, Error, Result, column_data_collection::ColumnDataCollection, connection::Context,
+    copy_function::CopyToBindInfo, file::FileSystem, logical_type::LogicalTypeID, types::FromValue,
+    value::Value,
 };
 use excel_zip::ZipWriter;
 
 use crate::{
-    error::{binder, from_io, internal, not_implemented, reraise},
+    error::{MapIoError, binder, internal, not_implemented, reraise},
     file::FileWriter,
     xlsx::{
         archive::Archive,
         cell::MAX_CELL_ROWS,
+        options::varchar_value,
+        parts::WORKSHEETS_DIRECTORY,
         serial::DateSystem,
         write::{
             append::AppendPlan,
             convert::{ConversionPlan, TextConverter},
-            package::{FIRST_SHEET_FILE, WORKSHEETS_DIRECTORY, write_workbook_parts},
+            package::{FIRST_SHEET_FILE, write_workbook_parts},
             sheet::{CellKind, CellStyles, SheetWriter},
         },
     },
@@ -35,13 +39,28 @@ const DEFAULT_SHEET_NAME: &str = "Sheet1";
 
 /// What `MODE` makes of a workbook that already exists; without one, every mode writes a new workbook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteMode {
+enum WriteMode {
     /// The workbook is written anew.
     Create,
     /// The sheet is added to the sheets of the workbook.
     Append,
     /// The sheet takes the place of the sheet of the same name.
     Replace,
+}
+
+impl FromStr for WriteMode {
+    type Err = Error;
+
+    fn from_str(mode: &str) -> Result<WriteMode> {
+        match mode {
+            "create" => Ok(WriteMode::Create),
+            "append" => Ok(WriteMode::Append),
+            "replace" => Ok(WriteMode::Replace),
+            _ => Err(binder(format!(
+                "Invalid MODE '{mode}' (expected 'create', 'append', or 'replace')"
+            ))),
+        }
+    }
 }
 
 /// What a `COPY ... TO` writes, decided when the statement is bound.
@@ -137,10 +156,7 @@ fn given_options<const N: usize>(
     Ok(values)
 }
 
-fn cast_option<T: DuckDBType + duckdb_neo::types::FromValue>(
-    context: &Context,
-    value: &Value,
-) -> Result<Option<T>> {
+fn cast_option<T: DuckDBType + FromValue>(context: &Context, value: &Value) -> Result<Option<T>> {
     if value.logical_type()?.id()? == LogicalTypeID::Tuple {
         return Ok(None);
     }
@@ -156,11 +172,9 @@ fn header_option(context: &Context, value: &Value) -> Result<bool> {
 }
 
 fn sheet_option(value: &Value) -> Result<String> {
-    let not_a_string = || binder("Sheet name option must be a single string value");
-    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
-        return Err(not_a_string());
-    }
-    value.get()?.ok_or_else(not_a_string)
+    varchar_value(value, || {
+        binder("Sheet name option must be a single string value")
+    })
 }
 
 fn row_limit_option(context: &Context, value: &Value) -> Result<u64> {
@@ -169,25 +183,17 @@ fn row_limit_option(context: &Context, value: &Value) -> Result<u64> {
     if value.logical_type()?.id()? == LogicalTypeID::Boolean {
         return Err(not_an_integer());
     }
+
     let limit: i32 = cast_option(context, value)?.ok_or_else(not_an_integer)?;
     Ok(i64::from(limit) as u64)
 }
 
 fn mode_option(value: &Value) -> Result<WriteMode> {
-    let not_a_string = || binder("MODE option must be a string ('create', 'append', or 'replace')");
-    if value.logical_type()?.id()? != LogicalTypeID::Varchar {
-        return Err(not_a_string());
-    }
-    let mode: String = value.get()?.ok_or_else(not_a_string)?;
-    let mode = mode.to_ascii_lowercase();
-    match mode.as_str() {
-        "create" => Ok(WriteMode::Create),
-        "append" => Ok(WriteMode::Append),
-        "replace" => Ok(WriteMode::Replace),
-        _ => Err(binder(format!(
-            "Invalid MODE '{mode}' (expected 'create', 'append', or 'replace')"
-        ))),
-    }
+    let mode = varchar_value(value, || {
+        binder("MODE option must be a string ('create', 'append', or 'replace')")
+    })?
+    .to_ascii_lowercase();
+    mode.parse()
 }
 
 /// How often a file operation that fails is tried, and how long to wait in between: a virus scanner may hold
@@ -270,6 +276,7 @@ impl SiblingFile {
         if files.move_item(&self.path, &self.target).is_ok() {
             return Ok(());
         }
+
         let mut target_removed = false;
         let made_room = retry(files, || {
             // Without the new workbook there is nothing to make room for.
@@ -329,6 +336,7 @@ enum Completion {
 struct Export {
     sheet: SheetWriter<ZipWriter<FileWriter>>,
     completion: Completion,
+    converter: Option<TextConverter>,
 }
 
 impl Export {
@@ -346,6 +354,7 @@ impl Export {
                 |sheet| Export {
                     sheet,
                     completion: Completion::NewWorkbook,
+                    converter: None,
                 },
             )?
         };
@@ -373,6 +382,7 @@ impl Export {
         if file_system.exists(write_path).map_err(reraise)? {
             file_system.remove(write_path).map_err(reraise)?;
         }
+
         let mut zip = ZipWriter::new(FileWriter::create(file_system, write_path)?);
         let sheet = append
             .copy_kept_entries(&mut existing, &mut zip)
@@ -384,6 +394,7 @@ impl Export {
                     plan: append,
                     sibling,
                 },
+                converter: None,
             }),
             Err(error) => {
                 if let Some(sibling) = &sibling {
@@ -401,7 +412,7 @@ impl Export {
         styles: CellStyles,
     ) -> Result<SheetWriter<ZipWriter<FileWriter>>> {
         zip.begin_file(&format!("{WORKSHEETS_DIRECTORY}{sheet_file}"))
-            .map_err(|error| from_io(&error))?;
+            .map_io_error()?;
         Ok(SheetWriter::begin(
             zip,
             &plan.cell_kinds,
@@ -431,20 +442,27 @@ impl Export {
             }
             return Ok(());
         }
-        let date_system = match &self.completion {
-            Completion::NewWorkbook => DateSystem::Since1900,
-            Completion::Appended { plan, .. } => plan.date_system,
+
+        let converter = match &mut self.converter {
+            Some(converter) => converter,
+            None => {
+                let date_system = match &self.completion {
+                    Completion::NewWorkbook => DateSystem::Since1900,
+                    Completion::Appended { plan, .. } => plan.date_system,
+                };
+                let converter = TextConverter::new(context, &plan.conversions, date_system)?;
+                self.converter.insert(converter)
+            }
         };
-        let mut converter = TextConverter::new(context, &plan.conversions, date_system)?;
         let mut scan = input.to_scan(context)?;
         while let Some(chunk) = scan.next_chunk()? {
-            converter.convert(chunk)?;
+            converter.convert(context, &plan.conversions, chunk)?;
             let columns = converter.texts()?;
             for row in 0..chunk.row_count()? {
                 self.sheet.begin_row();
                 for (column, texts) in columns.iter().enumerate() {
                     if let Some(text) = texts.get(row)? {
-                        self.sheet.cell(column, text.as_bytes())?;
+                        self.sheet.cell(column, text)?;
                     }
                 }
                 self.sheet.end_row()?;
@@ -457,16 +475,18 @@ impl Export {
         let Export {
             sheet,
             mut completion,
+            ..
         } = self;
         let file_system = FileSystem::new(context)?;
         let written = sheet.finish().and_then(|mut zip| {
-            zip.end_file().map_err(|error| from_io(&error))?;
+            zip.end_file().map_io_error()?;
             match &completion {
-                Completion::NewWorkbook => write_workbook_parts(&mut zip, &plan.sheet_name)
-                    .map_err(|error| from_io(&error))?,
+                Completion::NewWorkbook => {
+                    write_workbook_parts(&mut zip, &plan.sheet_name).map_io_error()?
+                }
                 Completion::Appended { plan, .. } => plan.write_patched_parts(&mut zip)?,
             }
-            zip.finish().map_err(|error| from_io(&error))?.close()
+            zip.finish().map_io_error()?.close()
         });
         let Completion::Appended {
             sibling: Some(sibling),
@@ -485,7 +505,9 @@ impl Export {
     }
 
     fn discard(self, file_system: &FileSystem<'_>) {
-        let Export { sheet, completion } = self;
+        let Export {
+            sheet, completion, ..
+        } = self;
         drop(sheet);
         if let Completion::Appended {
             sibling: Some(sibling),

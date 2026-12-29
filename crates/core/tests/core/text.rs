@@ -5,6 +5,7 @@ use crate::support::{connect, execute, query, query_error};
 #[test]
 fn text_and_excel_text_format_numbers() {
     let connection = connect();
+
     for function in ["text", "excel_text"] {
         let rows = query(
             &connection,
@@ -19,6 +20,7 @@ fn text_and_excel_text_format_numbers() {
 #[test]
 fn null_arguments_give_null() {
     let connection = connect();
+
     for function in ["text", "excel_text"] {
         let rows = query(
             &connection,
@@ -67,6 +69,7 @@ fn other_numeric_types_are_cast_to_double() {
 #[test]
 fn wrong_arguments_are_rejected() {
     let connection = connect();
+
     for sql in [
         "SELECT text(1)",
         "SELECT text(true, '0')",
@@ -103,6 +106,7 @@ fn the_signature_is_positional() {
 #[test]
 fn formats_that_cannot_be_processed_are_errors_the_connection_survives() {
     let connection = connect();
+
     for sql in [
         "SELECT text(1, '[$')",
         "SELECT text(-48.5, '@')",

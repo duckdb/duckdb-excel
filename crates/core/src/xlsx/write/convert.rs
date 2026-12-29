@@ -8,7 +8,7 @@ use duckdb_neo::{
     connection::Context,
     data_chunk::DataChunk,
     logical_type::{LogicalType, LogicalTypeID},
-    types::{DateValue, TimeValue, TimestampValue},
+    types::{DateValue, TimeValue, TimestampValue, Varchar},
     vector::{NativeElement, Unknown, Vector, VectorReader},
 };
 
@@ -41,6 +41,17 @@ enum ScratchType {
     Time,
     Timestamp,
     Serial,
+}
+
+impl ScratchType {
+    fn logical_type(self, context: &Context) -> Result<LogicalType> {
+        match self {
+            ScratchType::Integer => i32::logical_type(context),
+            ScratchType::Time => TimeValue::logical_type(context),
+            ScratchType::Timestamp => TimestampValue::logical_type(context),
+            ScratchType::Serial => f64::logical_type(context),
+        }
+    }
 }
 
 /// The conversions of the columns of a sheet, decided when the statement is bound.
@@ -114,36 +125,28 @@ impl ConversionPlan {
     }
 }
 
-/// Converts the chunks of one batch, which must have a column at least.
-///
-/// Every vector it casts into is written once for a chunk and read only after that, and all of them are reset
-/// before the next chunk.
-pub struct TextConverter<'a> {
-    context: &'a Context,
-    plan: &'a ConversionPlan,
+/// Converts the chunks written to one workbook (at least one column) by the plan it was made for. Each vector it
+/// casts into is written once per chunk, read after that, and reset before the next chunk.
+#[derive(Debug)]
+pub struct TextConverter {
     date_system: DateSystem,
-    texts: DataChunk<'a>,
-    scratch: Option<DataChunk<'a>>,
+    texts: DataChunk<'static>,
+    scratch: Option<DataChunk<'static>>,
 }
 
-impl<'a> TextConverter<'a> {
+impl TextConverter {
     /// A converter whose serial numbers count from where the workbook they are written to counts from.
     pub fn new(
-        context: &'a Context,
-        plan: &'a ConversionPlan,
+        context: &Context,
+        plan: &ConversionPlan,
         date_system: DateSystem,
-    ) -> Result<TextConverter<'a>> {
+    ) -> Result<TextConverter> {
         let text = String::logical_type(context)?;
         let texts = DataChunk::create(context, vec![text; plan.conversions.len()], true)?;
         let scratch_types = plan
             .scratch
             .iter()
-            .map(|scratch_type| match scratch_type {
-                ScratchType::Integer => i32::logical_type(context),
-                ScratchType::Time => TimeValue::logical_type(context),
-                ScratchType::Timestamp => TimestampValue::logical_type(context),
-                ScratchType::Serial => f64::logical_type(context),
-            })
+            .map(|scratch_type| scratch_type.logical_type(context))
             .collect::<Result<Vec<LogicalType>>>()?;
         let scratch = if scratch_types.is_empty() {
             None
@@ -151,8 +154,6 @@ impl<'a> TextConverter<'a> {
             Some(DataChunk::create(context, scratch_types, true)?)
         };
         Ok(TextConverter {
-            context,
-            plan,
             date_system,
             texts,
             scratch,
@@ -160,102 +161,100 @@ impl<'a> TextConverter<'a> {
     }
 
     /// Converts the columns of `chunk`; [`Self::texts`] has the result until the next chunk is converted.
-    pub fn convert(&mut self, chunk: &DataChunk<'_>) -> Result<()> {
-        let system = self.date_system;
+    pub fn convert(
+        &mut self,
+        context: &Context,
+        plan: &ConversionPlan,
+        chunk: &DataChunk<'_>,
+    ) -> Result<()> {
         self.texts.clear()?;
         if let Some(scratch) = self.scratch.as_mut() {
             scratch.clear()?;
         }
-        for (column, conversion) in self.plan.conversions.iter().enumerate() {
+        for (column, conversion) in plan.conversions.iter().enumerate() {
             let source = chunk.get_vector_at::<Unknown>(column)?;
-            let last = match *conversion {
-                Conversion::Cast => {
-                    cast(self.context, source, self.texts.get_vector_at_mut(column)?)?;
-                    continue;
-                }
-                Conversion::Boolean { integer } => {
-                    cast(
-                        self.context,
-                        source,
-                        self.scratch()?.get_vector_at_mut(integer)?,
-                    )?;
-                    integer
-                }
-                Conversion::Date { serial } => {
-                    let dates = source.cast_ref::<DateValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, dates.len(), |row| {
-                        Ok(dates
-                            .get(row)?
-                            .map(|date| epoch_days_to_serial(date.0, system)))
-                    })?;
-                    serial
-                }
-                Conversion::Time { serial } => {
-                    let times = source.cast_ref::<TimeValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, times.len(), |row| {
-                        Ok(times.get(row)?.map(|time| time_micros_to_serial(time.0)))
-                    })?;
-                    serial
-                }
-                Conversion::ZonedTime { time, serial } => {
-                    cast(
-                        self.context,
-                        source,
-                        self.scratch()?.get_vector_at_mut(time)?,
-                    )?;
-                    let [times, serials] = self.scratch()?.get_vector_array_mut([time, serial])?;
-                    let times = times.cast::<TimeValue>()?;
-                    let times = times.reader()?;
-                    write_serials(serials.cast()?, times.len(), |row| {
-                        Ok(times.get(row)?.map(|time| time_micros_to_serial(time.0)))
-                    })?;
-                    serial
-                }
-                Conversion::Timestamp { serial } => {
-                    let timestamps = source.cast_ref::<TimestampValue>()?.reader()?;
-                    let serials = self.scratch()?.get_vector_at_mut(serial)?;
-                    write_serials(serials, timestamps.len(), |row| {
-                        let timestamp = timestamps.get(row)?;
-                        Ok(timestamp.map(|timestamp| epoch_micros_to_serial(timestamp.0, system)))
-                    })?;
-                    serial
-                }
-                Conversion::OtherTimestamp { timestamp, serial } => {
-                    cast(
-                        self.context,
-                        source,
-                        self.scratch()?.get_vector_at_mut(timestamp)?,
-                    )?;
-                    let [timestamps, serials] =
-                        self.scratch()?.get_vector_array_mut([timestamp, serial])?;
-                    let timestamps = timestamps.cast::<TimestampValue>()?;
-                    let timestamps = timestamps.reader()?;
-                    write_serials(serials.cast()?, timestamps.len(), |row| {
-                        let timestamp = timestamps.get(row)?;
-                        Ok(timestamp.map(|timestamp| epoch_micros_to_serial(timestamp.0, system)))
-                    })?;
-                    serial
-                }
+            let Some(last) = self.fill_scratch(context, source, *conversion)? else {
+                cast(context, source, self.texts.get_vector_at_mut(column)?)?;
+                continue;
             };
             let text = self.texts.get_vector_at_mut(column)?;
             let Some(scratch) = self.scratch.as_ref() else {
                 return Err(no_scratch());
             };
-            cast(self.context, scratch.get_vector_at::<Unknown>(last)?, text)?;
+            cast(context, scratch.get_vector_at::<Unknown>(last)?, text)?;
         }
         Ok(())
     }
 
     /// The text of the cells of the chunk converted last, a reader for each column.
-    pub fn texts(&self) -> Result<Vec<VectorReader<'_, String>>> {
-        (0..self.plan.conversions.len())
-            .map(|column| self.texts.get_vector_at::<String>(column)?.reader())
+    pub fn texts(&self) -> Result<Vec<VectorReader<'_, Varchar>>> {
+        (0..self.texts.col_count())
+            .map(|column| self.texts.get_vector_at::<Varchar>(column)?.reader())
             .collect()
     }
 
-    fn scratch(&mut self) -> Result<&mut DataChunk<'a>> {
+    fn fill_scratch(
+        &mut self,
+        context: &Context,
+        source: &Vector<'_, Unknown>,
+        conversion: Conversion,
+    ) -> Result<Option<usize>> {
+        let system = self.date_system;
+        let last = match conversion {
+            Conversion::Cast => return Ok(None),
+            Conversion::Boolean { integer } => {
+                self.cast_to_scratch(context, source, integer)?;
+                integer
+            }
+            Conversion::Date { serial } => {
+                let dates = source.cast_ref::<DateValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, date_serials(&dates, system))?;
+                serial
+            }
+            Conversion::Time { serial } => {
+                let times = source.cast_ref::<TimeValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, time_serials(&times))?;
+                serial
+            }
+            Conversion::ZonedTime { time, serial } => {
+                self.cast_to_scratch(context, source, time)?;
+                let [times, serials] = self.scratch()?.get_vector_array_mut([time, serial])?;
+                let times = times.cast::<TimeValue>()?;
+                let times = times.reader()?;
+                write_serials(serials.cast()?, time_serials(&times))?;
+                serial
+            }
+            Conversion::Timestamp { serial } => {
+                let timestamps = source.cast_ref::<TimestampValue>()?.reader()?;
+                let serials = self.scratch()?.get_vector_at_mut(serial)?;
+                write_serials(serials, timestamp_serials(&timestamps, system))?;
+                serial
+            }
+            Conversion::OtherTimestamp { timestamp, serial } => {
+                self.cast_to_scratch(context, source, timestamp)?;
+                let [timestamps, serials] =
+                    self.scratch()?.get_vector_array_mut([timestamp, serial])?;
+                let timestamps = timestamps.cast::<TimestampValue>()?;
+                let timestamps = timestamps.reader()?;
+                write_serials(serials.cast()?, timestamp_serials(&timestamps, system))?;
+                serial
+            }
+        };
+        Ok(Some(last))
+    }
+
+    fn cast_to_scratch(
+        &mut self,
+        context: &Context,
+        source: &Vector<'_, Unknown>,
+        index: usize,
+    ) -> Result<()> {
+        cast(context, source, self.scratch()?.get_vector_at_mut(index)?)
+    }
+
+    fn scratch(&mut self) -> Result<&mut DataChunk<'static>> {
         self.scratch.as_mut().ok_or_else(no_scratch)
     }
 }
@@ -274,15 +273,38 @@ fn cast<T: NativeElement>(
     unsafe { target.cast_rows(source, context) }.map_err(reraise)
 }
 
+fn date_serials(
+    dates: &VectorReader<'_, DateValue>,
+    system: DateSystem,
+) -> impl ExactSizeIterator<Item = Option<f64>> {
+    dates
+        .iter()
+        .map(move |date| date.map(|date| epoch_days_to_serial(date.0, system)))
+}
+
+fn time_serials(times: &VectorReader<'_, TimeValue>) -> impl ExactSizeIterator<Item = Option<f64>> {
+    times
+        .iter()
+        .map(|time| time.map(|time| time_micros_to_serial(time.0)))
+}
+
+fn timestamp_serials(
+    timestamps: &VectorReader<'_, TimestampValue>,
+    system: DateSystem,
+) -> impl ExactSizeIterator<Item = Option<f64>> {
+    timestamps.iter().map(move |timestamp| {
+        timestamp.map(|timestamp| epoch_micros_to_serial(timestamp.0, system))
+    })
+}
+
 fn write_serials(
     mut serials: Vector<'_, f64>,
-    rows: usize,
-    serial_of_row: impl Fn(usize) -> Result<Option<f64>>,
+    serials_of_rows: impl ExactSizeIterator<Item = Option<f64>>,
 ) -> Result<()> {
-    serials.set_size(rows)?;
+    serials.set_size(serials_of_rows.len())?;
     let mut writer = serials.writer()?;
-    for row in 0..rows {
-        writer.set_option(row, serial_of_row(row)?.as_ref())?;
+    for (row, serial) in serials_of_rows.enumerate() {
+        writer.set_option(row, serial.as_ref())?;
     }
     Ok(())
 }

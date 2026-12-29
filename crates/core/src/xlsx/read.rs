@@ -8,7 +8,7 @@ use duckdb_neo::{
     logical_type::{LogicalType, LogicalTypeID},
     signature::{FunctionParameter, FunctionParameterKind, SignatureBuilder},
     table_function::{BindFunctionHandle, TableFunctionBuilder, TableFunctionCallbacks},
-    types::{Any, DateValue, TimeValue, TimestampValue},
+    types::Any,
     value::Value,
 };
 
@@ -19,46 +19,13 @@ use crate::{
     xlsx::{
         archive::Archive,
         names::{normalize_column_name, trim_whitespace},
-        options::{NamedOptions, ReadOptions},
-        resolve::{ColumnType, resolve_sheet},
+        options::{NAMED_PARAMETERS, NamedOptions, ReadOptions, Setter},
+        resolve::resolve_sheet,
         scan::{ScanPlan, SheetSource, data_source},
     },
 };
 
 pub const FUNCTION_NAME: &str = "read_xlsx";
-
-/// Where a named parameter of `read_xlsx` goes once it has the type of its option.
-enum Setter {
-    Boolean(fn(&mut NamedOptions) -> &mut Option<bool>),
-    Varchar(fn(&mut NamedOptions) -> &mut Option<String>),
-}
-
-/// The named parameters in the order they are declared, which is the order `bind` gets them in.
-const NAMED_PARAMETERS: [(&str, Setter); 8] = [
-    ("header", Setter::Boolean(|options| &mut options.header)),
-    (
-        "all_varchar",
-        Setter::Boolean(|options| &mut options.all_varchar),
-    ),
-    (
-        "ignore_errors",
-        Setter::Boolean(|options| &mut options.ignore_errors),
-    ),
-    ("range", Setter::Varchar(|options| &mut options.range)),
-    ("sheet", Setter::Varchar(|options| &mut options.sheet)),
-    (
-        "stop_at_empty",
-        Setter::Boolean(|options| &mut options.stop_at_empty),
-    ),
-    (
-        "empty_as_varchar",
-        Setter::Boolean(|options| &mut options.empty_as_varchar),
-    ),
-    (
-        "normalize_names",
-        Setter::Boolean(|options| &mut options.normalize_names),
-    ),
-];
 
 fn sql_literal(value: &Value) -> Result<String> {
     let text = value.dbg_string()?;
@@ -128,17 +95,6 @@ fn named_options<'a>(
     Ok(options)
 }
 
-fn logical_type(context: &Context, column_type: ColumnType) -> Result<LogicalType> {
-    match column_type {
-        ColumnType::Varchar => String::logical_type(context),
-        ColumnType::Boolean => bool::logical_type(context),
-        ColumnType::Double => f64::logical_type(context),
-        ColumnType::Date => DateValue::logical_type(context),
-        ColumnType::Time => TimeValue::logical_type(context),
-        ColumnType::Timestamp => TimestampValue::logical_type(context),
-    }
-}
-
 /// Reads one sheet of an XLSX file; the scan is single-threaded and returns rows in sheet order.
 ///
 /// The C API has no optional parameter without a default, so the named parameters default to NULL and a NULL
@@ -185,7 +141,7 @@ impl TableFunctionCallbacks for ReadXlsx {
         let types = layout
             .columns
             .iter()
-            .map(|column| logical_type(context, column.column_type))
+            .map(|column| column.column_type.logical_type(context))
             .collect::<Result<Vec<_>>>()?;
         for (name, logical_type) in names.iter().zip(&types) {
             bind_handle.add_result_column(name, logical_type)?;

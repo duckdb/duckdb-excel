@@ -88,6 +88,18 @@ pub fn from_io(error: &io::Error) -> Error {
     }
 }
 
+/// `?` cannot turn an I/O error into a DuckDB error: both types are foreign, so `From` is not available.
+pub trait MapIoError<T> {
+    /// The value, or the DuckDB error [`from_io`] makes of the I/O error.
+    fn map_io_error(self) -> Result<T, Error>;
+}
+
+impl<T> MapIoError<T> for io::Result<T> {
+    fn map_io_error(self) -> Result<T, Error> {
+        self.map_err(|error| from_io(&error))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

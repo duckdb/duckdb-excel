@@ -2,7 +2,12 @@
 
 use std::collections::HashMap;
 
-use duckdb_neo::Result;
+use duckdb_neo::{
+    DuckDBType, Result,
+    connection::Context,
+    logical_type::LogicalType,
+    types::{DateValue, TimeValue, TimestampValue},
+};
 
 use crate::{
     duckdb_compat::candidates_error_message,
@@ -22,11 +27,13 @@ use crate::{
             workbook::WorkbookParser,
             worksheet::{MAX_EVENT_LEN, WorksheetParser},
         },
+        parts::{
+            CONTENT_TYPES_PATH, SHARED_STRINGS_PATH, STYLES_PATH, WORKBOOK_PATH,
+            WORKBOOK_RELATIONS_PATH,
+        },
         serial::DateSystem,
     },
 };
-
-pub const SHARED_STRINGS_PATH: &str = "xl/sharedStrings.xml";
 
 /// The type `read_xlsx` gives a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +56,17 @@ impl ColumnType {
             ColumnType::Date => "DATE",
             ColumnType::Time => "TIME",
             ColumnType::Timestamp => "TIMESTAMP",
+        }
+    }
+
+    pub fn logical_type(self, context: &Context) -> Result<LogicalType> {
+        match self {
+            ColumnType::Varchar => String::logical_type(context),
+            ColumnType::Boolean => bool::logical_type(context),
+            ColumnType::Double => f64::logical_type(context),
+            ColumnType::Date => DateValue::logical_type(context),
+            ColumnType::Time => TimeValue::logical_type(context),
+            ColumnType::Timestamp => TimestampValue::logical_type(context),
         }
     }
 }
@@ -106,45 +124,25 @@ fn sheet_not_found(sheet_path: &str) -> duckdb_neo::Error {
 }
 
 fn find_sheet(archive: &mut Archive, file_path: &str, sheet: &str) -> Result<(String, DateSystem)> {
-    if !archive.parse_entry("[Content_Types].xml", &mut ContentTypesParser::new())? {
+    if !archive.parse_entry(CONTENT_TYPES_PATH, &mut ContentTypesParser::default())? {
         return Err(binder("No [Content_Types].xml found in xlsx file"));
     }
-    let mut workbook = WorkbookParser::new();
-    if !archive.parse_entry("xl/workbook.xml", &mut workbook)? {
+
+    let mut workbook = WorkbookParser::default();
+    if !archive.parse_entry(WORKBOOK_PATH, &mut workbook)? {
         return Err(binder("No xl/workbook.xml found in xlsx file"));
     }
-    let mut relationships = RelationshipsParser::new();
-    if !archive.parse_entry("xl/_rels/workbook.xml.rels", &mut relationships)? {
+
+    let mut relationships = RelationshipsParser::default();
+    if !archive.parse_entry(WORKBOOK_RELATIONS_PATH, &mut relationships)? {
         return Err(binder("No xl/_rels/workbook.xml.rels found in xlsx file"));
     }
 
-    // Of several relationships with one id the last counts, and so does the last of several sheets with one
-    // name. Sheets are looked up by their name with entities resolved once more than XML asks for.
-    let sheet_targets: HashMap<&str, &str> = relationships
-        .relations
-        .iter()
-        .filter(|relation| relation.kind.ends_with("/worksheet"))
-        .map(|relation| (relation.id.as_str(), relation.target.as_str()))
-        .collect();
-    let mut names: Vec<String> = Vec::new();
-    let mut paths: HashMap<String, String> = HashMap::new();
-    let mut primary_sheet = "";
-    for entry in &workbook.sheets {
-        let Some(target) = sheet_targets.get(entry.relation_id.as_str()) else {
-            continue;
-        };
-        let path = match target.strip_prefix('/') {
-            Some(absolute) if absolute.starts_with("xl/") => absolute.to_owned(),
-            _ => format!("xl/{target}"),
-        };
-        let name = unescape_xml_entities(&entry.name);
-        if paths.insert(name.clone(), path).is_none() {
-            names.push(name);
-        }
-        if primary_sheet.is_empty() {
-            primary_sheet = &entry.name;
-        }
-    }
+    let SheetPaths {
+        names,
+        mut paths,
+        primary_sheet,
+    } = SheetPaths::new(&workbook, &relationships);
     if names.is_empty() {
         return Err(binder(
             "No sheets found in xlsx file (is the file corrupt?)",
@@ -167,14 +165,60 @@ fn find_sheet(archive: &mut Archive, file_path: &str, sheet: &str) -> Result<(St
     }
 }
 
+struct SheetPaths<'a> {
+    names: Vec<String>,
+    paths: HashMap<String, String>,
+    primary_sheet: &'a str,
+}
+
+impl SheetPaths<'_> {
+    fn new<'a>(
+        workbook: &'a WorkbookParser,
+        relationships: &RelationshipsParser,
+    ) -> SheetPaths<'a> {
+        // Of several relationships with one id the last counts, and so does the last of several sheets with one
+        // name. Sheets are looked up by their name with entities resolved once more than XML asks for.
+        let sheet_targets: HashMap<&str, &str> = relationships
+            .relations
+            .iter()
+            .filter(|relation| relation.kind.ends_with("/worksheet"))
+            .map(|relation| (relation.id.as_str(), relation.target.as_str()))
+            .collect();
+        let mut names: Vec<String> = Vec::new();
+        let mut paths: HashMap<String, String> = HashMap::new();
+        let mut primary_sheet = "";
+        for entry in &workbook.sheets {
+            let Some(target) = sheet_targets.get(entry.relation_id.as_str()) else {
+                continue;
+            };
+            let path = match target.strip_prefix('/') {
+                Some(absolute) if absolute.starts_with("xl/") => absolute.to_owned(),
+                _ => format!("xl/{target}"),
+            };
+            let name = unescape_xml_entities(&entry.name);
+            if paths.insert(name.clone(), path).is_none() {
+                names.push(name);
+            }
+            if primary_sheet.is_empty() {
+                primary_sheet = &entry.name;
+            }
+        }
+        SheetPaths {
+            names,
+            paths,
+            primary_sheet,
+        }
+    }
+}
+
 fn parse_cell_styles(archive: &mut Archive) -> Result<Vec<NumberKind>> {
-    let mut styles = StylesParser::new();
-    archive.parse_entry("xl/styles.xml", &mut styles)?;
+    let mut styles = StylesParser::default();
+    archive.parse_entry(STYLES_PATH, &mut styles)?;
     Ok(styles.cell_styles)
 }
 
 fn sniff_range(archive: &mut Archive, sheet_path: &str) -> Result<CellRange> {
-    let mut parser = WorksheetParser::new(RangeSniffer::new());
+    let mut parser = WorksheetParser::new(RangeSniffer::default());
     if !archive.parse_entry_with_limit(sheet_path, Some(MAX_EVENT_LEN), &mut parser)? {
         return Err(sheet_not_found(sheet_path));
     }
@@ -207,6 +251,7 @@ fn sniff_header(
     if !archive.parse_entry_with_limit(sheet_path, Some(MAX_EVENT_LEN), &mut parser)? {
         return Err(sheet_not_found(sheet_path));
     }
+
     let HeaderSniffer {
         mut header_cells,
         mut column_cells,
@@ -215,33 +260,7 @@ fn sniff_header(
     } = parser.visitor;
 
     if column_cells.is_empty() {
-        if header_cells.is_empty() {
-            if !options.has_explicit_range {
-                return Err(no_rows());
-            }
-            // A range without any row still has columns, named after the cells of its first row.
-            header_cells = (range.beg.col..range.end.col)
-                .map(|col| {
-                    let pos = CellPos::new(range.beg.row, col);
-                    SniffedCell {
-                        cell_type: default_cell_type,
-                        pos,
-                        data: pos.to_string(),
-                        style: 0,
-                    }
-                })
-                .collect();
-        }
-        // A header without rows below it still makes a table; its columns get the type of an empty cell.
-        column_cells = header_cells
-            .iter()
-            .map(|cell| SniffedCell {
-                cell_type: default_cell_type,
-                pos: cell.pos,
-                data: String::new(),
-                style: 0,
-            })
-            .collect();
+        (header_cells, column_cells) = cells_without_rows(header_cells, range, options)?;
     }
     if header_cells.len() != column_cells.len() {
         return Err(invalid_input(
@@ -249,10 +268,49 @@ fn sniff_header(
         ));
     }
 
-    resolve_shared_strings(&mut header_cells, archive)?;
-    let columns = header_cells
+    resolve_shared_strings(archive, &mut header_cells)?;
+    let columns = sheet_columns(header_cells, &column_cells, options, cell_styles)?;
+    Ok((range, columns))
+}
+
+fn cells_without_rows(
+    mut header_cells: Vec<SniffedCell>,
+    range: CellRange,
+    options: &ReadOptions,
+) -> Result<(Vec<SniffedCell>, Vec<SniffedCell>)> {
+    let default_cell_type = options.default_cell_type;
+    if header_cells.is_empty() {
+        if !options.has_explicit_range {
+            return Err(no_rows());
+        }
+        // A range without any row still has columns, named after the cells of its first row.
+        header_cells = (range.beg.col..range.end.col)
+            .map(|col| {
+                let pos = CellPos::new(range.beg.row, col);
+                SniffedCell {
+                    data: pos.to_string(),
+                    ..SniffedCell::empty(pos, default_cell_type)
+                }
+            })
+            .collect();
+    }
+    // A header without rows below it still makes a table; its columns get the type of an empty cell.
+    let column_cells = header_cells
+        .iter()
+        .map(|cell| SniffedCell::empty(cell.pos, default_cell_type))
+        .collect();
+    Ok((header_cells, column_cells))
+}
+
+fn sheet_columns(
+    header_cells: Vec<SniffedCell>,
+    column_cells: &[SniffedCell],
+    options: &ReadOptions,
+    cell_styles: &[NumberKind],
+) -> Result<Vec<SheetColumn>> {
+    header_cells
         .into_iter()
-        .zip(&column_cells)
+        .zip(column_cells)
         .map(|(header, cell)| {
             Ok(SheetColumn {
                 name: header.data,
@@ -260,11 +318,10 @@ fn sniff_header(
                 source_type: cell.cell_type,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok((range, columns))
+        .collect()
 }
 
-fn resolve_shared_strings(header_cells: &mut [SniffedCell], archive: &mut Archive) -> Result<()> {
+fn resolve_shared_strings(archive: &mut Archive, header_cells: &mut [SniffedCell]) -> Result<()> {
     let shared: Vec<(usize, i64)> = header_cells
         .iter()
         .enumerate()
@@ -275,6 +332,7 @@ fn resolve_shared_strings(header_cells: &mut [SniffedCell], archive: &mut Archiv
     if shared.is_empty() {
         return Ok(());
     }
+
     let wanted = shared
         .iter()
         .filter_map(|(_, index)| usize::try_from(*index).ok())
@@ -283,7 +341,9 @@ fn resolve_shared_strings(header_cells: &mut [SniffedCell], archive: &mut Archiv
     if !archive.parse_entry(SHARED_STRINGS_PATH, &mut parser)? {
         return Err(binder("No shared strings found in xlsx file"));
     }
+
     let found = parser.sink.found;
+
     for (position, index) in shared {
         let string = usize::try_from(index)
             .ok()

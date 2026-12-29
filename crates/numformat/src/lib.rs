@@ -1,7 +1,6 @@
 //! Excel number formats, as the `TEXT` function of Microsoft Excel applies them.
 //!
-//! [`format_number`] formats one value; [`NumberFormat`] parses a format code once to apply it to
-//! many values.
+//! [`NumberFormat`] parses a format code once to apply it to many values.
 //!
 //! Format codes are processed as bytes and never decoded, so text in any script passes through
 //! unchanged. Only the en-US locale is available: `.` is the decimal separator, `,` the group
@@ -37,29 +36,26 @@ impl fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-/// Formats `value` with the Excel number format `format`; a format that cannot be applied gives an empty string.
-pub fn format_number(format: &str, value: f64) -> String {
-    NumberFormat::new(format)
-        .and_then(|format| format.format(value))
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn format_number_formats() {
-        assert_eq!(format_number("$#,##0.00", 1234.567), "$1,234.57");
-        assert_eq!(format_number("yyyy-mm-dd", 45000.0), "2023-03-15");
-        assert_eq!(format_number("", 1.0), "");
+    fn format_number(format: &str, value: f64) -> Result<String, FormatError> {
+        NumberFormat::new(format)?.format(value)
     }
 
     #[test]
-    fn format_number_gives_an_empty_string_instead_of_an_error() {
-        assert_eq!(format_number("[$", 1.0), "");
-        assert_eq!(format_number("0E", 1.0), "");
-        assert_eq!(format_number("# ?/?", f64::NAN), "");
+    fn format_number_formats() {
+        assert_eq!(format_number("$#,##0.00", 1234.567).unwrap(), "$1,234.57");
+        assert_eq!(format_number("yyyy-mm-dd", 45000.0).unwrap(), "2023-03-15");
+        assert_eq!(format_number("", 1.0).unwrap(), "");
+    }
+
+    #[test]
+    fn formats_that_cannot_be_applied_give_an_error() {
+        assert_eq!(format_number("[$", 1.0), Err(FormatError));
+        assert_eq!(format_number("0E", 1.0), Err(FormatError));
+        assert_eq!(format_number("# ?/?", f64::NAN), Err(FormatError));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The vocabulary of a scanned format code: keywords, symbol kinds and format types.
 
-use crate::text::{Text, starts_with_ignoring_case};
+use crate::text::{Text, TextSlice};
 
 /// A keyword of the format code language.
 ///
@@ -129,7 +129,7 @@ impl Keyword {
     pub(crate) fn at_start_of(text: &[u8]) -> Option<Keyword> {
         Keyword::SEARCH_ORDER
             .into_iter()
-            .find(|keyword| starts_with_ignoring_case(text, keyword.spelling()))
+            .find(|keyword| text.starts_with_ignoring_case(keyword.spelling()))
     }
 
     pub(crate) fn is_date(self) -> bool {

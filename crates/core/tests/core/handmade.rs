@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use crate::support::{
-    HANDMADE, Workbook, archive_entries, fixture, inline, latin1, number, row, shared, styled,
-    typed, utf16,
+    HANDMADE, Workbook, archive_bytes_entries, fixture, inline, latin1, number, row, shared,
+    shared_without_index, shared_without_value, styled, typed, utf16, without_declaration,
 };
 
 /// A row of cells that hold `serial`, shown as a date, a time, a date and time, and a number.
@@ -82,7 +82,7 @@ fn no_text() -> Vec<u8> {
             2,
             &[
                 r#"<c r="A2" s="4"/>"#.to_owned(),
-                r#"<c r="B2" t="s"/>"#.to_owned(),
+                shared_without_index("B2"),
             ],
         ),
         row(3, &[]),
@@ -206,12 +206,10 @@ fn escapes() -> Vec<u8> {
 }
 
 fn empty_shared_string() -> Vec<u8> {
-    let empty = |reference: &str| format!(r#"<c r="{reference}" t="s"/>"#);
-    let valueless = |reference: &str| format!(r#"<c r="{reference}" t="s"><v></v></c>"#);
     let sheet = [
         row(1, &[inline("A1", "a"), inline("B1", "b")]),
-        row(2, &[shared("A2", 0), empty("B2")]),
-        row(3, &[empty("A3"), valueless("B3")]),
+        row(2, &[shared("A2", 0), shared_without_index("B2")]),
+        row(3, &[shared_without_index("A3"), shared_without_value("B3")]),
         row(4, &[shared("A4", 0), shared("B4", 1)]),
     ]
     .concat();
@@ -245,14 +243,7 @@ fn encoded(texts: [&str; 4], encode: impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
     Workbook::new()
         .sheet(sheet_name, &sheet)
         .shared_strings(&[column_name, first])
-        .bytes_with(|_, content| {
-            let text = std::str::from_utf8(content).expect("a part in UTF-8");
-            let body = match text.strip_prefix("<?xml") {
-                Some(rest) => rest.split_once("?>").expect("the end of the declaration").1,
-                None => text,
-            };
-            encode(body)
-        })
+        .bytes_with(|_, content| encode(without_declaration(content)))
 }
 
 const WIDE_TEXTS: [&str; 4] = [
@@ -302,9 +293,7 @@ const WORKBOOKS: [Fixture; 12] = [
 ];
 
 fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let file = crate::support::TempFile::new("handmade.xlsx");
-    std::fs::write(file.path(), bytes).expect("a writable temporary directory");
-    archive_entries(file.path())
+    archive_bytes_entries(bytes)
         .into_iter()
         .map(|entry| (entry.name, entry.content))
         .collect()
@@ -314,6 +303,7 @@ fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
 fn the_fixtures_are_the_workbooks_made_here() {
     let directory = fixture(HANDMADE);
     let rewrite = std::env::var_os("EXCEL_WRITE_FIXTURES").is_some();
+
     for (name, make) in WORKBOOKS {
         let path = Path::new(&directory).join(name);
         let made = make();
@@ -321,9 +311,11 @@ fn the_fixtures_are_the_workbooks_made_here() {
             std::fs::create_dir_all(&directory).expect("a writable fixture directory");
             std::fs::write(&path, &made).expect("a writable fixture");
         }
+
         let stored = std::fs::read(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(parts(&stored), parts(&made), "{name}");
     }
+
     let mut names: Vec<String> = std::fs::read_dir(&directory)
         .expect("the fixture directory")
         .map(|entry| entry.expect("a directory entry").file_name())

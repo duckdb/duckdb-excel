@@ -32,7 +32,8 @@ use crate::{
             row_collector::{CellValue, RowBatch, RowReader},
             shared_strings::SharedStringsParser,
         },
-        resolve::{SHARED_STRINGS_PATH, SheetLayout},
+        parts::SHARED_STRINGS_PATH,
+        resolve::SheetLayout,
         serial::{DateSystem, SerialError, serial_to_date, serial_to_time, serial_to_timestamp},
         strings::StringTable,
     },
@@ -52,8 +53,8 @@ enum Conversion {
 
 /// A column the scan returns.
 #[derive(Debug)]
-pub struct ScanColumn {
-    pub logical_type: LogicalType,
+struct ScanColumn {
+    logical_type: LogicalType,
     conversion: Conversion,
 }
 
@@ -70,7 +71,7 @@ pub struct ScanPlan {
     fill_range: bool,
     ignore_errors: bool,
     date_system: DateSystem,
-    pub columns: Vec<ScanColumn>,
+    columns: Vec<ScanColumn>,
 }
 
 impl ScanPlan {
@@ -88,6 +89,7 @@ impl ScanPlan {
                 "read_xlsx: the columns of the sheet do not match its range (is the file corrupted?)",
             ));
         }
+
         let columns = types
             .into_iter()
             .zip(&layout.columns)
@@ -128,7 +130,7 @@ pub struct ScanProgress {
 
 impl ScanProgress {
     /// The part of the sheet that has been read, between 0 and 1.
-    pub fn fraction(&self) -> f64 {
+    fn fraction(&self) -> f64 {
         let position = self.position.load(Ordering::Relaxed) as f64;
         let length = self.length.load(Ordering::Relaxed) as f64;
         if position == 0.0 || length == 0.0 {
@@ -148,19 +150,12 @@ pub struct SheetScan {
 
 impl SheetScan {
     /// Opens the workbook, loads its shared strings and opens the sheet; `progress` is the state all workers
-    /// of the scan share, as DuckDB hands it over.
-    pub fn open(
-        context: &Context,
-        plan: &ScanPlan,
-        progress: Option<&ScanProgress>,
-    ) -> Result<SheetScan> {
-        let progress = progress.ok_or_else(missing_state)?;
+    /// of the scan share.
+    fn open(context: &Context, plan: &ScanPlan, progress: &ScanProgress) -> Result<SheetScan> {
         let mut archive = Archive::open(&FileSystem::new(context)?, &plan.file_path)?;
-        let mut strings = StringTable::new();
-        archive.parse_entry(
-            SHARED_STRINGS_PATH,
-            &mut SharedStringsParser::new(&mut strings),
-        )?;
+        let mut parser = SharedStringsParser::new(StringTable::new());
+        archive.parse_entry(SHARED_STRINGS_PATH, &mut parser)?;
+        let strings = parser.sink;
         if !archive.try_open_entry(&plan.sheet_path)? {
             return Err(invalid_input(format!(
                 "Sheet '{}' not found in xlsx file",
@@ -181,26 +176,23 @@ impl SheetScan {
         Ok(SheetScan { rows, strings })
     }
 
-    /// Writes the next rows of `scan` into `output`, as many as it holds; none when the sheet is exhausted.
-    pub fn exec(
+    /// Writes the next rows into `output`, as many as it holds; none when the sheet is exhausted.
+    fn exec(
+        &mut self,
         context: &Context,
         plan: &ScanPlan,
-        scan: Option<&mut SheetScan>,
-        progress: Option<&ScanProgress>,
+        progress: &ScanProgress,
         output: &mut DataChunk<'_>,
     ) -> Result<()> {
-        let (Some(scan), Some(progress)) = (scan, progress) else {
-            return Err(missing_state());
-        };
-        scan.rows.read_batch(output.capacity()?)?;
+        self.rows.read_batch(output.capacity()?)?;
         progress
             .position
-            .store(scan.rows.bytes_read(), Ordering::Relaxed);
+            .store(self.rows.bytes_read(), Ordering::Relaxed);
         let emitter = Emitter {
             context,
             plan,
-            batch: scan.rows.batch(),
-            strings: &scan.strings,
+            batch: self.rows.batch(),
+            strings: &self.strings,
         };
         emitter.emit(output)
     }
@@ -228,7 +220,10 @@ impl DataSourceCallbacks for SheetSource {
         output: &mut DataChunk<'_>,
         _exec_info: ExecInfo<'_>,
     ) -> Result<()> {
-        SheetScan::exec(context, bind_data, local_state, global_state, output)
+        let (Some(scan), Some(progress)) = (local_state, global_state) else {
+            return Err(missing_state());
+        };
+        scan.exec(context, bind_data, progress, output)
     }
 }
 
@@ -251,7 +246,8 @@ impl DataSourceInitLocalCallbacks for SheetSource {
         global_state: Option<&ScanProgress>,
         _info: InitLocalInfo<'_>,
     ) -> Result<SheetScan> {
-        SheetScan::open(context, bind_data, global_state)
+        let progress = global_state.ok_or_else(missing_state)?;
+        SheetScan::open(context, bind_data, progress)
     }
 }
 
@@ -279,6 +275,20 @@ pub fn data_source() -> DataSourceBuilder<SheetSource> {
 enum TextTarget {
     Output(usize),
     Scratch(usize),
+}
+
+fn text_targets(columns: &[ScanColumn], present: usize) -> (Vec<(usize, TextTarget)>, usize) {
+    let mut targets = Vec::with_capacity(columns.len());
+    let mut casts = 0;
+    for (index, column) in columns.iter().enumerate() {
+        if column.conversion != Conversion::Text {
+            targets.push((index, TextTarget::Scratch(casts)));
+            casts += 1;
+        } else if index < present {
+            targets.push((index, TextTarget::Output(index)));
+        }
+    }
+    (targets, casts)
 }
 
 /// The cells a block of rows has at most when a batch is written to its vectors, and the rows it has at least.
@@ -309,46 +319,54 @@ impl Emitter<'_> {
             return Ok(());
         }
 
-        let columns = &self.plan.columns;
-        let mut targets = Vec::with_capacity(columns.len());
-        let mut casts = 0;
-        for (index, column) in columns.iter().enumerate() {
-            if column.conversion != Conversion::Text {
-                targets.push((index, TextTarget::Scratch(casts)));
-                casts += 1;
-            } else if index < present {
-                targets.push((index, TextTarget::Output(index)));
-            }
-        }
+        let (targets, casts) = text_targets(&self.plan.columns, present);
         if casts == 0 {
             return self.write_texts(&targets, output, None);
         }
+
         let varchar = String::logical_type(self.context)?;
         let mut texts = DataChunk::create(self.context, vec![varchar; casts], true)?;
         let mut doubles =
             DataChunk::create(self.context, [f64::logical_type(self.context)?], true)?;
-        let unseen_types: Vec<LogicalType> = columns
+        let mut unseen = self.unseen_chunk(present)?;
+        self.write_texts(&targets, output, Some(&mut texts))?;
+        self.convert_texts(&texts, &mut doubles, unseen.as_mut(), output, present)
+    }
+
+    fn unseen_chunk(&self, present: usize) -> Result<Option<DataChunk<'static>>> {
+        let unseen_types: Vec<LogicalType> = self
+            .plan
+            .columns
             .iter()
             .skip(present)
             .filter(|column| column.conversion == Conversion::Cast)
             .map(|column| column.logical_type.clone())
             .collect();
-        let mut unseen = if unseen_types.is_empty() {
-            None
-        } else {
-            Some(DataChunk::create(self.context, unseen_types, true)?)
-        };
-        self.write_texts(&targets, output, Some(&mut texts))?;
+        if unseen_types.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(DataChunk::create(self.context, unseen_types, true)?))
+    }
 
+    fn convert_texts(
+        &self,
+        texts: &DataChunk<'_>,
+        doubles: &mut DataChunk<'_>,
+        mut unseen: Option<&mut DataChunk<'_>>,
+        output: &mut DataChunk<'_>,
+        present: usize,
+    ) -> Result<()> {
         let mut next_text = 0;
         let mut next_unseen = 0;
-        for (index, column) in columns.iter().enumerate() {
+        for (index, column) in self.plan.columns.iter().enumerate() {
             if column.conversion == Conversion::Text {
                 continue;
             }
+
             let is_present = index < present;
             let text = texts.get_vector_at::<String>(next_text)?;
             next_text += 1;
+            let system = self.plan.date_system;
             match column.conversion {
                 Conversion::Cast if is_present => self.cast(text, output, index, index)?,
                 Conversion::Cast => {
@@ -358,25 +376,23 @@ impl Emitter<'_> {
                     }
                 }
                 Conversion::SerialDate => {
-                    let system = self.plan.date_system;
                     let date = |serial| serial_to_date(serial, system).map(DateValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "DATE", date)?;
+                    self.write_serials(doubles, target, index, "DATE", date)?;
                 }
                 Conversion::SerialTime => {
                     let time = |serial| serial_to_time(serial).map(TimeValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "TIME", time)?;
+                    self.write_serials(doubles, target, index, "TIME", time)?;
                 }
                 Conversion::SerialTimestamp => {
-                    let system = self.plan.date_system;
                     let timestamp =
                         |serial| serial_to_timestamp(serial, system).map(TimestampValue);
-                    self.cast(text, &mut doubles, 0, index)?;
+                    self.cast(text, doubles, 0, index)?;
                     let target = is_present.then_some(&mut *output);
-                    self.write_serials(&doubles, target, index, "TIMESTAMP", timestamp)?;
+                    self.write_serials(doubles, target, index, "TIMESTAMP", timestamp)?;
                 }
                 Conversion::Text => {}
             }
@@ -421,14 +437,17 @@ impl Emitter<'_> {
         vector.set_size(self.batch.len())?;
         let mut writer = vector.writer()?;
         for row in rows {
-            let text = match self.batch.cell(row, column) {
-                CellValue::Null => None,
-                CellValue::Text(text) => Some(text),
-                CellValue::Shared(index) => self.strings.get(index),
-            };
-            writer.set_option(row, text)?;
+            writer.set_option(row, self.cell_text(row, column))?;
         }
         Ok(())
+    }
+
+    fn cell_text(&self, row: usize, column: usize) -> Option<&str> {
+        match self.batch.cell(row, column) {
+            CellValue::Null => None,
+            CellValue::Text(text) => Some(text),
+            CellValue::Shared(index) => self.strings.get(index),
+        }
     }
 
     fn cast(
@@ -445,15 +464,15 @@ impl Emitter<'_> {
         if self.plan.ignore_errors {
             return Ok(());
         }
+
         let values = target.get_vector_at::<Unknown>(index)?;
-        let is_null = values.reader()?;
+        let reader = values.reader()?;
+
         for row in 0..self.batch.len() {
-            let text = match self.batch.cell(row, column) {
-                CellValue::Null => continue,
-                CellValue::Text(text) => text,
-                CellValue::Shared(index) => self.strings.get(index).unwrap_or_default(),
+            let Some(text) = self.cell_text(row, column) else {
+                continue;
             };
-            if !text.is_empty() && is_null.is_null(row)? {
+            if !text.is_empty() && reader.is_null(row)? {
                 // The failure of the batch may be that of another cell, so this one is cast on its own.
                 let own = self.cast_alone(text, values.logical_type())?;
                 let reason = own.as_ref().unwrap_or(&failure);
@@ -513,9 +532,10 @@ impl Emitter<'_> {
         if let Some(vector) = vector.as_mut() {
             vector.set_size(rows)?;
         }
+
         let mut writer = vector.as_mut().map(Vector::writer).transpose()?;
-        for row in 0..rows {
-            let value = match serials.get(row)?.map(|serial| (*serial, convert(*serial))) {
+        for (row, serial) in serials.iter().enumerate() {
+            let value = match serial.map(|serial| (*serial, convert(*serial))) {
                 None => None,
                 Some((_, Ok(value))) => Some(value),
                 Some((_, Err(_))) if self.plan.ignore_errors => None,

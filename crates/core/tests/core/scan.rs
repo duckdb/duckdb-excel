@@ -1,19 +1,16 @@
 //! The scan of `read_xlsx`: batches, rows the sheet leaves out, ranges past the data, and scans that end early.
 
 use crate::support::{
-    Workbook, connect, inline, number, numbered_rows, query, query_error, row, shared, typed,
+    Workbook, column_letters, connect, fixture, inline, number, numbered_rows, query, query_error,
+    row, shared, shared_without_index, shared_without_value, typed, write_sheet,
 };
 
 const HEADER: &str = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>label</t></is></c></row>"#;
 
-fn write(name: &str, sheet_data: &str) -> crate::support::TempFile {
-    Workbook::new().sheet("S", sheet_data).write(name)
-}
-
 #[test]
 fn rows_come_in_sheet_order_over_many_batches() {
     let connection = connect();
-    let book = write(
+    let book = write_sheet(
         "many_rows.xlsx",
         &format!("{HEADER}{}", numbered_rows(2, 10_001)),
     );
@@ -54,8 +51,9 @@ fn rows_come_in_sheet_order_over_many_batches() {
 #[test]
 fn batch_boundaries() {
     let connection = connect();
+
     for rows in [1, 2047, 2048, 2049, 4095, 4096, 4097] {
-        let book = write(
+        let book = write_sheet(
             "boundary.xlsx",
             &format!("{HEADER}{}", numbered_rows(2, rows + 1)),
         );
@@ -74,7 +72,7 @@ fn batch_boundaries() {
 fn a_scan_stops_at_rows_the_sheet_leaves_out() {
     let connection = connect();
     let sheet = format!("{HEADER}{}{}", numbered_rows(2, 5), numbered_rows(8, 9));
-    let book = write("gap.xlsx", &sheet);
+    let book = write_sheet("gap.xlsx", &sheet);
     let path = book.path();
     let ids = |arguments: &str| {
         query(
@@ -110,7 +108,7 @@ fn a_row_of_empty_cells_ends_a_scan() {
         numbered_rows(8, 8),
     ]
     .concat();
-    let book = write("empty_row.xlsx", &sheet);
+    let book = write_sheet("empty_row.xlsx", &sheet);
     let path = book.path();
     let ids = |arguments: &str| {
         query(
@@ -143,7 +141,7 @@ fn an_empty_row_element_stands_for_the_rows_left_out_before_it() {
         r#"<row r="9"/>"#.to_owned(),
     ]
     .concat();
-    let book = write("empty_row_element.xlsx", &sheet);
+    let book = write_sheet("empty_row_element.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query(
@@ -171,7 +169,7 @@ fn an_empty_row_element_stands_for_the_rows_left_out_before_it() {
 #[test]
 fn a_range_whose_first_row_wraps_around_starts_before_the_sheet() {
     let connection = connect();
-    let path = crate::support::fixture("google_sheets.xlsx");
+    let path = fixture("google_sheets.xlsx");
     assert_eq!(
         query(
             &connection,
@@ -199,7 +197,7 @@ fn long_gaps_span_batches() {
         numbered_rows(5000, 5001),
         numbered_rows(9000, 9000)
     );
-    let book = write("long_gaps.xlsx", &sheet);
+    let book = write_sheet("long_gaps.xlsx", &sheet);
     let path = book.path();
     let rows = query(
         &connection,
@@ -233,7 +231,7 @@ fn a_gap_right_after_a_full_batch() {
         numbered_rows(2, 2049),
         numbered_rows(4100, 4100)
     );
-    let book = write("gap_after_batch.xlsx", &sheet);
+    let book = write_sheet("gap_after_batch.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query(
@@ -254,7 +252,7 @@ fn a_gap_right_after_a_full_batch() {
 #[test]
 fn ranges_past_the_data_are_filled_with_nulls() {
     let connection = connect();
-    let book = write(
+    let book = write_sheet(
         "past_data.xlsx",
         &format!("{HEADER}{}", numbered_rows(2, 3000)),
     );
@@ -311,7 +309,7 @@ fn only_cells_inside_the_range_are_read() {
         row(4, &[number("B4", 14), number("C4", 15)]),
     ]
     .concat();
-    let book = write("inside_range.xlsx", &sheet);
+    let book = write_sheet("inside_range.xlsx", &sheet);
     let rows = query(
         &connection,
         &format!(
@@ -337,7 +335,7 @@ fn cells_and_rows_out_of_order() {
         row(5, &[number("A5", 5)]),
     ]
     .concat();
-    let book = write("out_of_order.xlsx", &sheet);
+    let book = write_sheet("out_of_order.xlsx", &sheet);
     let rows = query(
         &connection,
         &format!("FROM read_xlsx('{}', stop_at_empty = false)", book.path()),
@@ -361,7 +359,7 @@ fn rows_and_cells_without_references() {
     let connection = connect();
     let sheet = r#"<row><c t="inlineStr"><is><t>a</t></is></c><c t="inlineStr"><is><t>b</t></is></c></row>
         <row><c><v>1</v></c><c><v>2</v></c></row><row><c><v>3</v></c></row><row r="6"><c r="B6"><v>4</v></c></row><row><c><v>5</v></c></row>"#;
-    let book = write("no_references.xlsx", sheet);
+    let book = write_sheet("no_references.xlsx", sheet);
     let rows = query(
         &connection,
         &format!("FROM read_xlsx('{}', stop_at_empty = false)", book.path()),
@@ -417,7 +415,7 @@ fn shared_and_inline_strings_fill_text_columns() {
 fn wide_sheets_come_out_cell_for_cell() {
     let connection = connect();
     let (width, height) = (300, 400);
-    let name = |column: usize| crate::support::column_letters(column);
+    let name = |column: usize| column_letters(column);
     let header: Vec<String> = (0..width)
         .map(|column| inline(&format!("{}1", name(column)), &format!("c{column}")))
         .collect();
@@ -443,10 +441,12 @@ fn wide_sheets_come_out_cell_for_cell() {
         .shared_strings(&["zero", "one", "two"])
         .write("wide.xlsx");
     let path = book.path();
+
     for arguments in ["", ", all_varchar = true"] {
         let source = format!(
             "(SELECT row_number() OVER () - 1 AS i, * FROM read_xlsx('{path}'{arguments}))"
         );
+
         for column in [0, 8, 9, 299] {
             let value = match column % 10 {
                 9 => format!("'s' || i || '_{column}'"),
@@ -490,13 +490,11 @@ fn wide_sheets_come_out_cell_for_cell() {
 #[test]
 fn a_shared_string_cell_without_an_index_is_null() {
     let connection = connect();
-    let empty = |reference: &str| format!(r#"<c r="{reference}" t="s"/>"#);
-    let valueless = |reference: &str| format!(r#"<c r="{reference}" t="s"><v></v></c>"#);
     let sheet = [
         row(1, &[shared("A1", 0), shared("B1", 1)]),
-        row(2, &[shared("A2", 2), empty("B2")]),
-        row(3, &[valueless("A3"), shared("B3", 2)]),
-        row(4, &[empty("A4"), valueless("B4")]),
+        row(2, &[shared("A2", 2), shared_without_index("B2")]),
+        row(3, &[shared_without_value("A3"), shared("B3", 2)]),
+        row(4, &[shared_without_index("A4"), shared_without_value("B4")]),
         row(5, &[shared("A5", 2), shared("B5", 2)]),
     ]
     .concat();
@@ -602,7 +600,7 @@ fn escapes_in_numbers_are_not_resolved() {
         row(3, &[number("A3", "_x0031_")]),
     ]
     .concat();
-    let book = write("escaped_number.xlsx", &sheet);
+    let book = write_sheet("escaped_number.xlsx", &sheet);
     let path = book.path();
     assert_eq!(
         query_error(&connection, &format!("FROM read_xlsx('{path}')")),
@@ -636,9 +634,10 @@ fn a_scan_that_is_only_counted_still_checks_every_column() {
         ),
     ]
     .concat();
-    let book = write("counted.xlsx", &sheet);
+    let book = write_sheet("counted.xlsx", &sheet);
     let path = book.path();
     let expected = "Invalid Input Error: read_xlsx: Failed to parse cell 'B3': Could not convert string 'bad' to DOUBLE";
+
     for sql in [
         format!("SELECT count(*) FROM read_xlsx('{path}')"),
         format!("SELECT id FROM read_xlsx('{path}')"),
@@ -666,7 +665,7 @@ fn a_scan_that_is_only_counted_still_checks_every_column() {
 #[test]
 fn scans_can_end_early_and_run_side_by_side() {
     let connection = connect();
-    let book = write(
+    let book = write_sheet(
         "early_end.xlsx",
         &format!("{HEADER}{}", numbered_rows(2, 6000)),
     );

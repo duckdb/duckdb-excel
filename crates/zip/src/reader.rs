@@ -7,8 +7,8 @@ use flate2::{Decompress, FlushDecompress, Status};
 use crate::ZipEntry;
 use crate::directory::{Record, read_directory};
 use crate::format::{
-    FLAGS_ENCRYPTED, Fields, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED,
-    METHOD_STORED, invalid, misuse, unsupported,
+    Fields, LOCAL_HEADER_LEN, LOCAL_HEADER_SIGNATURE, METHOD_DEFLATED, METHOD_STORED, invalid,
+    misuse, unsupported,
 };
 
 const BUFFER_LEN: usize = 64 * 1024;
@@ -85,11 +85,10 @@ impl<R: Read + Seek> ZipReader<R> {
         if self.open.is_some() {
             return Err(misuse("cannot open a ZIP entry while another one is open"));
         }
+
         let (entry, record) = self.stored_entry(index)?;
         let name = &entry.name;
-        if record.flags & FLAGS_ENCRYPTED != 0 {
-            return Err(unsupported(format!("ZIP entry '{name}' is encrypted")));
-        }
+        record.refuse_encrypted(name)?;
         let deflated = match record.method {
             METHOD_STORED if entry.compressed_size == entry.uncompressed_size => false,
             METHOD_STORED => {
@@ -106,21 +105,7 @@ impl<R: Read + Seek> ZipReader<R> {
         };
         let (len, crc32) = (entry.uncompressed_size, entry.crc32);
         self.locate(index)?;
-        let decoder = if deflated {
-            let inflater = match self.idle_inflater.take() {
-                Some(mut inflater) => {
-                    inflater.reset(false);
-                    inflater
-                }
-                None => Decompress::new(false),
-            };
-            Decoder::Deflated {
-                inflater,
-                ended: false,
-            }
-        } else {
-            Decoder::Stored
-        };
+        let decoder = self.decoder(deflated);
         self.open = Some(OpenEntry {
             index,
             len,
@@ -151,7 +136,9 @@ impl<R: Read + Seek> ZipReader<R> {
         } = open.decoder
         {
             if complete && !ended {
-                surplus = inflate(&mut self.source, &mut inflater, &mut [0], name)
+                surplus = self
+                    .source
+                    .inflate(&mut inflater, &mut [0], name)
                     .map(|(count, _)| count > 0);
             }
             self.idle_inflater = Some(inflater);
@@ -210,6 +197,24 @@ impl<R: Read + Seek> ZipReader<R> {
         let (header_offset, compressed_size) = (record.header_offset, entry.compressed_size);
         self.source.locate(header_offset, name_len, compressed_size)
     }
+
+    fn decoder(&mut self, deflated: bool) -> Decoder {
+        if !deflated {
+            return Decoder::Stored;
+        }
+
+        let inflater = match self.idle_inflater.take() {
+            Some(mut inflater) => {
+                inflater.reset(false);
+                inflater
+            }
+            None => Decompress::new(false),
+        };
+        Decoder::Deflated {
+            inflater,
+            ended: false,
+        }
+    }
 }
 
 /// Reads the uncompressed bytes of the open entry.
@@ -230,7 +235,7 @@ impl<R: Read + Seek> Read for ZipReader<R> {
             Decoder::Stored => self.source.read(output)?,
             Decoder::Deflated { ended: true, .. } => 0,
             Decoder::Deflated { inflater, ended } => {
-                let (count, stream_ended) = inflate(&mut self.source, inflater, output, name)?;
+                let (count, stream_ended) = self.source.inflate(inflater, output, name)?;
                 *ended = stream_ended;
                 count
             }
@@ -250,26 +255,21 @@ fn entry_name(entries: &[ZipEntry], index: usize) -> &str {
     entries.get(index).map_or("", |entry| entry.name.as_str())
 }
 
-fn inflate<R: Read + Seek>(
-    source: &mut Source<R>,
-    inflater: &mut Decompress,
-    output: &mut [u8],
-    name: &str,
-) -> io::Result<(usize, bool)> {
-    loop {
-        source.has_input()?;
-        let (consumed_before, produced_before) = (inflater.total_in(), inflater.total_out());
-        let status = inflater
-            .decompress(source.available(), output, FlushDecompress::None)
-            .map_err(|_| invalid(format!("ZIP entry '{name}' holds a corrupt deflate stream")))?;
-        let consumed = (inflater.total_in() - consumed_before) as usize;
-        let produced = (inflater.total_out() - produced_before) as usize;
-        source.consume(consumed);
-        let ended = status == Status::StreamEnd;
-        if produced > 0 || ended || consumed == 0 {
-            return Ok((produced, ended));
-        }
+fn outside_file() -> io::Error {
+    invalid("ZIP entry lies outside the file")
+}
+
+fn local_header_len(header: &[u8]) -> io::Result<usize> {
+    let mut header = Fields::new(header);
+    if header.u32() != Some(LOCAL_HEADER_SIGNATURE) {
+        return Err(invalid("ZIP entry does not start with a local file header"));
     }
+
+    let lengths = header
+        .bytes(LOCAL_HEADER_LEN - 8)
+        .and_then(|_| Some((header.u16()?, header.u16()?)));
+    let (name_len, extra_len) = lengths.ok_or_else(outside_file)?;
+    Ok(LOCAL_HEADER_LEN + usize::from(name_len) + usize::from(extra_len))
 }
 
 impl<R: Read + Seek> Source<R> {
@@ -280,13 +280,12 @@ impl<R: Read + Seek> Source<R> {
         compressed_size: u64,
     ) -> io::Result<()> {
         (self.start, self.end, self.unread) = (0, 0, 0);
-        let outside = || invalid("ZIP entry lies outside the file");
         let header_len = LOCAL_HEADER_LEN as u64;
         let file_left = self
             .file_len
             .checked_sub(header_offset)
             .filter(|left| *left >= header_len)
-            .ok_or_else(outside)?;
+            .ok_or_else(outside_file)?;
         let wanted = (header_len + name_len as u64)
             .saturating_add(compressed_size)
             .min(file_left);
@@ -300,21 +299,15 @@ impl<R: Read + Seek> Source<R> {
             filled += read_some(&mut self.inner, space)?;
         }
 
-        let mut header = Fields::new(&self.buffer);
-        if header.u32() != Some(LOCAL_HEADER_SIGNATURE) {
-            return Err(invalid("ZIP entry does not start with a local file header"));
-        }
-        let lengths = header
-            .bytes(LOCAL_HEADER_LEN - 8)
-            .and_then(|_| Some((header.u16()?, header.u16()?)));
-        let (local_name_len, local_extra_len) = lengths.ok_or_else(outside)?;
-        let skip = LOCAL_HEADER_LEN + usize::from(local_name_len) + usize::from(local_extra_len);
-        let data_offset = header_offset.checked_add(skip as u64).ok_or_else(outside)?;
+        let skip = local_header_len(&self.buffer)?;
+        let data_offset = header_offset
+            .checked_add(skip as u64)
+            .ok_or_else(outside_file)?;
         if data_offset
             .checked_add(compressed_size)
             .is_none_or(|data_end| data_end > self.file_len)
         {
-            return Err(outside());
+            return Err(outside_file());
         }
 
         if let Some(buffered) = filled.checked_sub(skip) {
@@ -344,6 +337,7 @@ impl<R: Read + Seek> Source<R> {
         if self.unread == 0 {
             return Ok(false);
         }
+
         let wanted = self.unread.min(self.buffer.len() as u64) as usize;
         let count = read_some(
             &mut self.inner,
@@ -367,11 +361,36 @@ impl<R: Read + Seek> Source<R> {
         if !self.has_input()? {
             return Ok(0);
         }
+
         let available = self.available();
         let count = available.len().min(output.len());
         output[..count].copy_from_slice(&available[..count]);
         self.consume(count);
         Ok(count)
+    }
+
+    fn inflate(
+        &mut self,
+        inflater: &mut Decompress,
+        output: &mut [u8],
+        name: &str,
+    ) -> io::Result<(usize, bool)> {
+        loop {
+            self.has_input()?;
+            let (consumed_before, produced_before) = (inflater.total_in(), inflater.total_out());
+            let status = inflater
+                .decompress(self.available(), output, FlushDecompress::None)
+                .map_err(|_| {
+                    invalid(format!("ZIP entry '{name}' holds a corrupt deflate stream"))
+                })?;
+            let consumed = (inflater.total_in() - consumed_before) as usize;
+            let produced = (inflater.total_out() - produced_before) as usize;
+            self.consume(consumed);
+            let ended = status == Status::StreamEnd;
+            if produced > 0 || ended || consumed == 0 {
+                return Ok((produced, ended));
+            }
+        }
     }
 }
 

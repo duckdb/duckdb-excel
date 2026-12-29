@@ -2,7 +2,7 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::duckdb_compat::is_reserved_keyword;
+use crate::{duckdb_compat::is_reserved_keyword, xlsx::cell::C_WHITESPACE};
 
 fn is_space_separator(character: char) -> bool {
     // The Unicode category Zs.
@@ -25,10 +25,11 @@ pub fn normalize_column_name(name: &str) -> String {
     for character in name.nfkd() {
         match character {
             '_' | '0'..='9' | 'A'..='Z' | 'a'..='z' => ascii.push(character),
-            ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' => ascii.push(' '),
+            _ if C_WHITESPACE.contains(&character) => ascii.push(' '),
             _ => {}
         }
     }
+
     let mut cleaned = String::with_capacity(ascii.len() + 1);
     for word in ascii.split(' ').filter(|word| !word.is_empty()) {
         if !cleaned.is_empty() {

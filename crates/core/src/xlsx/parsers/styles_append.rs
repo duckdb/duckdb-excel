@@ -2,96 +2,57 @@
 
 use duckdb_neo::Result;
 
-use crate::{
-    error::invalid_input,
-    xlsx::{
-        cell::parse_integer,
-        xml::{Attributes, Flow, XmlHandler},
-    },
+use crate::xlsx::{
+    cell::parse_integer,
+    parsers::styles::{StyleSheetState, invalid_number_format},
+    xml::{Attributes, Flow, XmlHandler},
 };
 
 /// A `numFmt` element: a number format the workbook defines.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NumberFormat {
+pub struct NumberFormatEntry {
     pub id: u64,
     pub format_code: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
-    Start,
-    StyleSheet,
-    NumFmts,
-    NumFmt,
-    CellXfs,
-    Xf,
-}
-
 /// Collects the number formats, and the number format id of every cell style in the order cells refer to the
 /// styles. A cell style without a number format has format 0, and a negative id wraps around.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct StylesAppendParser {
-    state: State,
-    pub number_formats: Vec<NumberFormat>,
+    state: StyleSheetState,
+    pub number_formats: Vec<NumberFormatEntry>,
     pub cell_styles: Vec<u64>,
-}
-
-impl StylesAppendParser {
-    pub fn new() -> StylesAppendParser {
-        StylesAppendParser {
-            state: State::Start,
-            number_formats: Vec::new(),
-            cell_styles: Vec::new(),
-        }
-    }
-}
-
-impl Default for StylesAppendParser {
-    fn default() -> Self {
-        StylesAppendParser::new()
-    }
 }
 
 impl XmlHandler for StylesAppendParser {
     fn start_element(&mut self, name: &str, attributes: &Attributes<'_>) -> Result<Flow> {
         match self.state {
-            State::Start if name == "styleSheet" => self.state = State::StyleSheet,
-            State::StyleSheet if name == "numFmts" => self.state = State::NumFmts,
-            State::StyleSheet if name == "cellXfs" => self.state = State::CellXfs,
-            State::NumFmts if name == "numFmt" => {
-                self.state = State::NumFmt;
+            StyleSheetState::NumFmts if name == "numFmt" => {
+                self.state = StyleSheetState::NumFmt;
                 let [id, format_code] = attributes.get(["numFmtId", "formatCode"])?;
                 let Some(id) = id else {
-                    return Err(invalid_input("Invalid numFmt entry in styles.xml"));
+                    return Err(invalid_number_format());
                 };
-                self.number_formats.push(NumberFormat {
+                self.number_formats.push(NumberFormatEntry {
                     id: parse_integer(&id) as u64,
                     format_code: format_code
                         .map(|code| code.into_owned())
                         .unwrap_or_default(),
                 });
             }
-            State::CellXfs if name == "xf" => {
-                self.state = State::Xf;
+            StyleSheetState::CellXfs if name == "xf" => {
+                self.state = StyleSheetState::Xf;
                 let [id] = attributes.get(["numFmtId"])?;
                 self.cell_styles
                     .push(id.map_or(0, |id| parse_integer(&id) as u64));
             }
-            _ => {}
+            _ => self.state.start(name),
         }
         Ok(Flow::Continue)
     }
 
     fn end_element(&mut self, name: &str) -> Result<Flow> {
-        match self.state {
-            State::NumFmt if name == "numFmt" => self.state = State::NumFmts,
-            State::Xf if name == "xf" => self.state = State::CellXfs,
-            State::NumFmts if name == "numFmts" => self.state = State::StyleSheet,
-            State::CellXfs if name == "cellXfs" => self.state = State::StyleSheet,
-            State::StyleSheet if name == "styleSheet" => return Ok(Flow::Stop),
-            _ => {}
-        }
-        Ok(Flow::Continue)
+        Ok(self.state.end(name))
     }
 }
 
@@ -102,13 +63,13 @@ mod tests {
     use duckdb_neo::error::DuckDBError;
 
     fn parse(xml: &str) -> Result<StylesAppendParser> {
-        let mut parser = StylesAppendParser::new();
+        let mut parser = StylesAppendParser::default();
         XmlReader::new(xml.as_bytes(), None).parse_all(&mut parser)?;
         Ok(parser)
     }
 
-    fn format(id: u64, code: &str) -> NumberFormat {
-        NumberFormat {
+    fn format(id: u64, code: &str) -> NumberFormatEntry {
+        NumberFormatEntry {
             id,
             format_code: code.to_owned(),
         }

@@ -7,31 +7,18 @@ use crate::{
     xlsx::xml::{Attributes, Flow, XmlHandler},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum State {
+    #[default]
     Start,
     Types,
     Override,
 }
 
 /// Checks that every part the content types list has a name and a type.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ContentTypesParser {
     state: State,
-}
-
-impl ContentTypesParser {
-    pub fn new() -> ContentTypesParser {
-        ContentTypesParser {
-            state: State::Start,
-        }
-    }
-}
-
-impl Default for ContentTypesParser {
-    fn default() -> Self {
-        ContentTypesParser::new()
-    }
 }
 
 impl XmlHandler for ContentTypesParser {
@@ -69,7 +56,7 @@ mod tests {
     use duckdb_neo::error::DuckDBError;
 
     fn parse(xml: &str) -> Result<()> {
-        XmlReader::new(xml.as_bytes(), None).parse_all(&mut ContentTypesParser::new())
+        XmlReader::new(xml.as_bytes(), None).parse_all(&mut ContentTypesParser::default())
     }
 
     #[test]
