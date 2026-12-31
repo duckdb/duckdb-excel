@@ -1,0 +1,26 @@
+# name: test/sql/excel/xlsx/read_xlsx_central_directory_once.test
+# description: read_xlsx walks the zip central directory in memory after one read, and a duplicated entry resolves to its last occurrence
+# group: [xlsx]
+
+require excel
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query I
+SELECT count(*) FROM read_xlsx('test/data/xlsx/2x3000.xlsx');
+----
+2999
+
+# walking the directory in the file costs one read per lookup (2,535 for this file);
+# keeping it in memory brings the total down to a few hundred
+query I
+SELECT count(*) < 500 FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND path LIKE '%2x3000.xlsx';
+----
+true
+
+# duplicate_entry.xlsx stores xl/worksheets/sheet1.xml twice, with A1 = 111 first and A1 = 222 second
+query I
+SELECT A1 FROM read_xlsx('test/data/xlsx/duplicate_entry.xlsx', header=false);
+----
+222

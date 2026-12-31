@@ -1,6 +1,10 @@
 #include "xlsx/zip_file.hpp"
 #include "xlsx/xml_util.hpp"
 
+#include <cstring>
+#include <limits>
+#include <utility>
+
 #include "duckdb/common/file_system.hpp"
 
 #include "minizip-ng/mz.h"
@@ -47,6 +51,8 @@ struct mz_stream_duckdb {
 	FileSystem *fs;
 	FileHandle *handle;
 	string last_error;
+	string directory;
+	int64_t directory_offset = -1;
 };
 
 int32_t mz_stream_duckdb_open(void *stream, const char *path, int32_t mode) {
@@ -104,6 +110,15 @@ int32_t mz_stream_duckdb_is_open(void *stream) {
 
 int32_t mz_stream_duckdb_read(void *stream, void *buf, int32_t size) {
 	auto &self = *reinterpret_cast<mz_stream_duckdb *>(stream);
+	if (self.directory_offset >= 0) {
+		const auto pos = static_cast<int64_t>(self.handle->SeekPosition());
+		const auto end = self.directory_offset + static_cast<int64_t>(self.directory.size());
+		if (pos >= self.directory_offset && pos + size <= end) {
+			memcpy(buf, self.directory.data() + (pos - self.directory_offset), static_cast<size_t>(size));
+			self.handle->Seek(static_cast<idx_t>(pos + size));
+			return size;
+		}
+	}
 	return self.handle->Read(buf, size);
 }
 
@@ -143,6 +158,8 @@ int32_t mz_stream_duckdb_close(void *stream) {
 	self.handle->~FileHandle();
 	self.handle = nullptr;
 	self.last_error.clear();
+	self.directory.clear();
+	self.directory_offset = -1;
 	return MZ_OK;
 }
 
@@ -168,11 +185,36 @@ void mz_stream_duckdb_delete(void **stream) {
 		self.handle->~FileHandle();
 		self.handle = nullptr;
 		self.last_error.clear();
+		self.directory.clear();
+		self.directory_offset = -1;
 	}
 	delete reinterpret_cast<mz_stream_duckdb *>(*stream);
 	*stream = nullptr;
 }
 // NOLINTEND
+
+static void KeepDirectoryInMemory(mz_stream_duckdb &self, int64_t directory_offset) {
+	if (directory_offset <= 0 || !self.handle) {
+		return;
+	}
+	const auto directory_size = static_cast<int64_t>(self.handle->GetFileSize()) - directory_offset;
+	if (directory_size <= 0 || directory_size > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+		return;
+	}
+	string bytes;
+	bytes.resize(static_cast<size_t>(directory_size));
+	int64_t done = 0;
+	self.handle->Seek(static_cast<idx_t>(directory_offset));
+	while (done < directory_size) {
+		const auto got = self.handle->Read(&bytes[static_cast<size_t>(done)], directory_size - done);
+		if (got <= 0) {
+			return;
+		}
+		done += got;
+	}
+	self.directory = std::move(bytes);
+	self.directory_offset = directory_offset;
+}
 
 //-------------------------------------------------------------------------
 // Zip File Writer
@@ -325,6 +367,12 @@ ZipFileReader::ZipFileReader(ClientContext &context, const string &file_name) {
 		} else {
 			throw IOException(duckdb_stream.last_error);
 		}
+	}
+
+	void *zip = nullptr;
+	if (mz_zip_reader_get_zip_handle(handle, &zip) == MZ_OK && zip != nullptr &&
+	    mz_zip_reader_goto_first_entry(handle) == MZ_OK) {
+		KeepDirectoryInMemory(duckdb_stream, mz_zip_get_entry(zip));
 	}
 }
 
