@@ -2,7 +2,6 @@
 #include "xlsx/xml_util.hpp"
 
 #include <cstring>
-#include <limits>
 #include <utility>
 
 #include "duckdb/common/file_system.hpp"
@@ -194,23 +193,26 @@ void mz_stream_duckdb_delete(void **stream) {
 // NOLINTEND
 
 static void KeepDirectoryInMemory(mz_stream_duckdb &self, int64_t directory_offset) {
+	// Bound the optional read-ahead per reader, including any trailing ZIP records.
+	static constexpr idx_t MAX_DIRECTORY_CACHE_SIZE = 1024 * 1024;
 	if (directory_offset <= 0 || !self.handle) {
 		return;
 	}
-	const auto directory_size = static_cast<int64_t>(self.handle->GetFileSize()) - directory_offset;
-	if (directory_size <= 0 || directory_size > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+	const auto offset = static_cast<idx_t>(directory_offset);
+	const auto file_size = self.handle->GetFileSize();
+	if (offset >= file_size || file_size - offset > MAX_DIRECTORY_CACHE_SIZE) {
 		return;
 	}
-	string bytes;
-	bytes.resize(static_cast<size_t>(directory_size));
-	int64_t done = 0;
-	self.handle->Seek(static_cast<idx_t>(directory_offset));
+	const auto directory_size = file_size - offset;
+	string bytes(directory_size, '\0');
+	idx_t done = 0;
+	self.handle->Seek(offset);
 	while (done < directory_size) {
-		const auto got = self.handle->Read(&bytes[static_cast<size_t>(done)], directory_size - done);
+		const auto got = self.handle->Read(&bytes[done], directory_size - done);
 		if (got <= 0) {
 			return;
 		}
-		done += got;
+		done += static_cast<idx_t>(got);
 	}
 	self.directory = std::move(bytes);
 	self.directory_offset = directory_offset;
@@ -369,10 +371,18 @@ ZipFileReader::ZipFileReader(ClientContext &context, const string &file_name) {
 		}
 	}
 
-	void *zip = nullptr;
-	if (mz_zip_reader_get_zip_handle(handle, &zip) == MZ_OK && zip != nullptr &&
-	    mz_zip_reader_goto_first_entry(handle) == MZ_OK) {
-		KeepDirectoryInMemory(duckdb_stream, mz_zip_get_entry(zip));
+	try {
+		void *zip = nullptr;
+		if (mz_zip_reader_get_zip_handle(handle, &zip) == MZ_OK && zip != nullptr &&
+		    mz_zip_reader_goto_first_entry(handle) == MZ_OK) {
+			KeepDirectoryInMemory(duckdb_stream, mz_zip_get_entry(zip));
+		}
+	} catch (const Exception &ex) {
+		// TryOpenEntry seeks back to the first entry and reports any persistent read error.
+		const auto type = ErrorData(ex).Type();
+		if (type != ExceptionType::IO && type != ExceptionType::HTTP) {
+			throw;
+		}
 	}
 }
 
